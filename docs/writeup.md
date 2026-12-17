@@ -1,0 +1,99 @@
+# Blanket Run — hackathon writeup
+
+**WeMakeDevs × AWS Winter Hacks 2026** · Dec 17–20, 2026 · Team **Jae**
+
+## The problem
+
+Every winter, Delhi's night shelters put out calls for blankets and jackets, and every winter the response lives in scattered WhatsApp forwards. Three people act on the same night with no shared picture:
+
+- a **donor** leaves four blankets at a community hall and nobody logs it,
+- a **shelter coordinator** needs ten adult blankets before 2 am and has no idea who is already on the way,
+- **volunteers** both reply "I'll get it" and both walk to the same room with eight blankets in it.
+
+The result is duplicated effort, wasted trips on the coldest nights, and no honest answer to "did the warmth actually arrive?"
+
+## What it does
+
+Blanket Run is a shared live board for one night's blanket run, with four roles and one source of truth:
+
+- **Volunteers** see every open shelter request ranked by a transparent **cold-night urgency score** (weather, unmet gap, waiting time, shelter-flagged urgency), pick a donation point, and **claim** an exact quantity for 45 minutes. If two volunteers tap Claim at the same instant, exactly one wins; the other gets a **conflict sheet** that says who holds it, what's left, and the best alternative pickups ranked by urgency and distance.
+- **Shelter coordinators** post what tonight needs, edit quantity or urgency as the night changes, cancel, and **confirm receipt**. If a shelter cuts a request while a volunteer is already carrying the blankets, the carrier instantly sees a **surplus card**: attach the extra to another shelter with one tap, or return it to the point.
+- **Point keepers** see free vs. reserved stock at their point and log donor drop-offs.
+- **Everyone** sees the **impact dashboard**: units delivered tonight (confirmed by shelters), unmet need, median claim → delivered time, the live pipeline, and a stream of recent activity.
+
+Every open tab updates live. Every state change is one DynamoDB transaction, so stock, the request's remaining need, the claim, and the audit event can never disagree.
+
+## How we built it
+
+- **Frontend**: React 18 + Vite 6, hand-written CSS (no UI kit), mobile-first, dark winter-night palette. Persona picker stands in for auth in the demo. `EventSource` listens for `change` events; a 30-second poll is the safety net.
+- **Backend**: TypeScript on Node, no web framework. A transport-neutral router (`server/src/http/router.ts`) is served by two thin adapters: a Node `http` server for local dev and an AWS Lambda handler (`server/src/lambda.ts`) for deployment.
+- **Store abstraction** (`server/src/store.ts`): the domain layer writes `TxOp`s (conditional put / update / delete). `LocalStore` executes them in-process with DynamoDB's pre-state condition semantics for zero-setup demos and fast tests. `DynamoStore` compiles each `TxOp` into an item of one `TransactWriteItems` request.
+- **Concurrency**: claim, collect, deliver, confirm, release, expiry, reroute, return, request edit/cancel and stock logging are all single transactions with per-item conditions (e.g. `status = OPEN AND remaining >= qty`, `available >= qty`, `attribute_exists(claimId)`/`attribute_not_exists(claimId)`). Claim IDs are deterministic (`clm_` + first 24 hex of `sha256(clientToken)`) so retries and double-taps collapse into one claim; the same token is sent as DynamoDB's `ClientRequestToken`.
+- **Urgency score**: `40 × cold + 25 × gap + 20 × wait + 15 × urgent`, each term a 0–1 clamp. The UI shows "Why this score?" with the live forecast low, hours waited, and each term's points.
+- **Weather**: Open-Meteo (no API key), one-hour cache per ~1 km cell, labelled 5 °C estimate fallback when offline.
+- **Delivery reconciliation**: editing or cancelling a request releases, shrinks or converts held claims to surplus **inside the same transaction** as the request change. Events/SSE are for notification only — correctness never depends on them.
+
+## Where AWS fits
+
+The production stack (`infra/`) is one AWS CDK app:
+
+| Service | How Blanket Run uses it |
+| --- | --- |
+| **Amazon DynamoDB** | Six on-demand tables — `Points`, `Stock`, `Requests`, `Claims`, `Users`, `Events` — matching the data model in the plan. Every mutation is a single `TransactWriteItems`; counter updates compile to relative `SET n = if_not_exists(n, :zero) + :delta`; conditional failures return `ALL_OLD` so conflict responses can name who holds the bundle. |
+| **AWS Lambda** | One Node 22 (arm64) function runs the API, serves the built React app, and streams live events. Bundled with esbuild so the zip is self-contained. |
+| **Lambda Function URL (response streaming)** | Single origin for UI, API and SSE: no API Gateway, no CORS configuration, no separate static host. `streamifyResponse` lets `/api/events` hold an SSE connection; the handler watches the `Events` table and pushes a `change` event when another request writes a new row. |
+| **Amazon EventBridge** | A 1-minute schedule invokes the same Lambda to release expired 45-minute claim leases even when no one is using the app. |
+| **AWS CDK** | Reproducible provisioning (`npm run deploy`), least-privilege table grants via `grantReadWriteData`, outputs for the app URL and health URL, and one-command teardown (`cdk destroy`). |
+
+**Why not AppSync / DynamoDB Streams yet?** The product plan sketched Streams → Publish → AppSync for live updates. For the hackathon must-haves we chose SSE over a streamed Function URL plus an `Events` table because it delivers the same user-visible behaviour (sub-second refresh, no client SDK or auth wiring) with far fewer moving parts to get right in three days. DynamoDB Streams would be consumed by a tiny publisher Lambda to emit to AppSync/WebSocket if we needed multi-origin or server-to-client push beyond the browser. The `Events` table is already an append-only log, so that upgrade is additive.
+
+## Verified against real DynamoDB before deploying
+
+We had no AWS credentials on the build machine, so we did not stop at "it typechecks":
+
+1. 14 domain tests run against `LocalStore`, including a 25-way claim race, edit-vs-claim race, and expiry-vs-collect race.
+2. `server/scripts/smoke.ts` (18 public-HTTP checks) passes against the local Node server with `LocalStore`.
+3. The same smoke suite passes against DynamoDB Local via `STORE=dynamo` — real `TransactWriteItems`, conditions, relative updates and `ClientRequestToken`.
+4. The same smoke suite passes against the **bundled Lambda handler** loaded with a Function URL + response-streaming shim pointed at DynamoDB Local, including the static web app, base64/body parsing and the `Events`-table SSE watcher firing on a remote write, plus an EventBridge-shaped invocation for the sweep path.
+
+`npm run smoke` is the deployment check too: run it with `API_URL=https://<id>.lambda-url.<region>.on.aws` after `cdk deploy`.
+
+## Challenges we ran into
+
+- **DynamoDB transactions are not expressions on a request.** `TransactWriteItems` has no top-level `ConditionExpression` / `ExpressionAttributeNames` / `ExpressionAttributeValues`; every item carries its own maps, and an empty map is rejected. The compiler in `DynamoStore` builds per-item expression registries and only attaches maps that have entries.
+- **Making the client-token idempotency survive more than the 10-minute `ClientRequestToken` window**: deterministic claim IDs from `sha256(clientToken)` plus an early idempotent return in the service.
+- **Editing a request while a claim is in flight**, and turning the freed part into a surplus that a carrier can reroute to another request of the same SKU (or return to the point).
+- **Conflicts that actually help**: a naive "pick the nearest point" alternative offered only 2 blankets because the nearest point had 2 left, while the next point had all 6 the other shelter needed. Alternatives now maximise usable quantity per request, then shortest distance, then urgency.
+- **Live updates on Lambda**: instances don't share memory, so in-process broadcast only works locally. The Lambda SSE handler polls the `Events` table and closes streams before the 15-minute limit; the browser's `EventSource` reconnects automatically.
+- **Local reproduction of the DynamoDB and Lambda paths** on a Windows laptop with no Docker daemon: DynamoDB Local as a standalone Java jar, plus a small Function URL shim for the Lambda bundle.
+
+## What we're proud of
+
+- A race that is actually safe under concurrency, with a loser experience that is more useful than a generic error.
+- A transparent urgency score with no hidden model.
+- One transaction per user action all the way down.
+- The same domain code running on an in-memory store, real DynamoDB, and a streamed Lambda Function URL.
+
+## What's next
+
+From the plan's should-haves and stretch goals, deliberately left out to make the must-haves solid:
+
+- Real authentication (Cognito) — demo currently uses an `x-user-id` persona picker.
+- Photo intake for donor drop-offs and delivery proof (S3 presigned uploads).
+- WhatsApp share links for shelter requests and pickup details.
+- Amazon Location / map view of points and shelters.
+- Hindi and Bengali UI (`languagePref` already stored on users).
+- A Strands-agent dispatcher that suggests where a surplus should go next.
+- DynamoDB Streams → AppSync for multi-region or fan-out beyond SSE.
+
+## AI tools used
+
+- **OpenCode** (AI coding agent) — used throughout the build under the team's direction for scaffolding, implementing the React UI, TypeScript domain layer, DynamoDB adapter, CDK stack, tests and documentation. All outputs were reviewed and run by the team (typecheck, domain tests, HTTP smoke suite, DynamoDB Local + Lambda shim runs).
+- **Web search / AWS documentation** — used for desk research (hackathon rules and judging criteria, Lambda response streaming with Function URLs, DynamoDB `TransactWriteItems` specifics) and captured in `research/plan-review.md` and `research/blanket-run.md`.
+- No AI-generated images, voices, music or video. Demo data (people, shelters, points) is simulated and hand-authored in `server/src/seed.ts`.
+
+## Hackathon notes
+
+- Built inside the WeMakeDevs × AWS Winter Hacks 2026 window (Dec 17–20, 2026); repository history matches.
+- Demo personas and locations are fictional/simulated; no real shelter, donor or volunteer data is included.
+- Cost profile: on-demand DynamoDB tables, one 256 MB Lambda invoked on demand and once per minute by EventBridge, no always-on compute. `npm --prefix infra run destroy` removes everything.
