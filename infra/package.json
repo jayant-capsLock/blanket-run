@@ -1,0 +1,24 @@
+{
+  "name": "@blanket-run/infra",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "AWS CDK stack for Blanket Run: 6 DynamoDB tables + one streaming Lambda Function URL.",
+  "scripts": {
+    "build:lambda": "node scripts/build-lambda.mjs",
+    "synth": "npm run build:lambda && cdk synth",
+    "deploy": "npm run build:lambda && cdk deploy --require-approval never --outputs-file cdk-outputs.json",
+    "destroy": "cdk destroy",
+    "diff": "cdk diff",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "aws-cdk": "^2.1151.0",
+    "aws-cdk-lib": "^2.279.0",
+    "constructs": "^10.8.1",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2"
+  }
+}
