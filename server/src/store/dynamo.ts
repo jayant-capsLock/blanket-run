@@ -152,24 +152,43 @@ export class DynamoStore implements Store {
       return { Update: expr.attach(Update) };
     });
 
-    try {
-      await this.doc.send(
-        new TransactWriteCommand({
-          TransactItems: transactItems as any,
-          ...(clientToken ? { ClientRequestToken: clientToken } : {}),
-        }),
-      );
-    } catch (err: any) {
-      if (err?.name === 'TransactionCanceledException') {
-        const raw: any[] = err.CancellationReasons ?? [];
-        const reasons: CancelReason[] = raw.map((r: any, index: number) => ({
-          index,
-          code: r?.Code === 'ConditionalCheckFailed' ? 'ConditionalCheckFailed' : 'None',
-          item: r?.Item ? (r.Item as Row) : undefined,
-        }));
-        throw new TxCanceledError(reasons);
+    // Racing TransactWriteItems calls touch the same stock/request/claim items. DynamoDB
+    // resolves one and cancels the others; some cancellations carry the retryable
+    // TransactionConflict reason instead of ConditionalCheckFailed. Retry those with
+    // jittered backoff so the losing call re-reads the committed state and produces a
+    // clean, informative conflict (or an idempotent re-read for a double-tap).
+    const RETRYABLE_CANCEL_CODES = new Set(['TransactionConflict', 'ThrottlingError', 'ProvisionedThroughputExceeded']);
+    const MAX_ATTEMPTS = 6;
+    const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.doc.send(
+          new TransactWriteCommand({
+            TransactItems: transactItems as any,
+            ...(clientToken ? { ClientRequestToken: clientToken } : {}),
+          }),
+        );
+        return;
+      } catch (err: any) {
+        const raw: any[] = Array.isArray(err?.CancellationReasons) ? err.CancellationReasons : [];
+        const retryableByName = err?.name === 'TransactionConflictException' || err?.name === 'TransactionInProgressException';
+        const retryableCancel = err?.name === 'TransactionCanceledException' && raw.some((r) => RETRYABLE_CANCEL_CODES.has(r?.Code));
+        if ((retryableByName || retryableCancel) && attempt < MAX_ATTEMPTS - 1) {
+          const backoff = Math.min(120, 12 * 2 ** attempt) + Math.floor(Math.random() * 15);
+          await sleep(backoff);
+          continue;
+        }
+        if (err?.name === 'TransactionCanceledException') {
+          const reasons: CancelReason[] = raw.map((r: any, index: number) => ({
+            index,
+            code: r?.Code === 'ConditionalCheckFailed' ? 'ConditionalCheckFailed' : 'None',
+            item: r?.Item ? (r.Item as Row) : undefined,
+          }));
+          throw new TxCanceledError(reasons);
+        }
+        throw err;
       }
-      throw err;
     }
   }
 }

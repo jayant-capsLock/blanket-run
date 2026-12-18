@@ -102,7 +102,10 @@ async function respond(
   body: Buffer | string,
 ): Promise<void> {
   const out = awslambda.HttpResponseStream.from(responseStream, { statusCode, headers });
-  out.end(body);
+  // HttpResponseStream writes the status/header prelude on the first write() call.
+  // Calling end(body) directly skips the prelude and Function URL answers 502.
+  out.write(body);
+  out.end();
   try {
     await out.finished?.();
   } catch {
@@ -129,9 +132,11 @@ async function streamEvents(responseStream: LambdaStream, context: LambdaContext
     },
   });
   const started = Date.now();
-  // Function URLs allow up to 15 minutes per stream. End cleanly well before the timeout;
-  // EventSource in the browser reconnects automatically and gets a fresh hello.
-  const MAX_STREAM_MS = 8 * 60_000;
+  // Function URLs allow up to 15 minutes per stream, and Lambda keeps billing/running a
+  // streamed response even if the client disconnects. Recycle after 60 s so an abandoned
+  // tab frees its concurrency slot quickly (new AWS accounts default to 10 concurrent
+  // executions); EventSource reconnects automatically after the `retry` hint below.
+  const MAX_STREAM_MS = 60_000;
   let closed = false;
   out.on?.('close', () => {
     closed = true;
@@ -148,7 +153,7 @@ async function streamEvents(responseStream: LambdaStream, context: LambdaContext
     }
   };
 
-  write(`event: hello\ndata: ${JSON.stringify({ type: 'hello', at: started })}\n\n`);
+  write(`retry: 1500\nevent: hello\ndata: ${JSON.stringify({ type: 'hello', at: started })}\n\n`);
   let lastChange = started;
   let lastPing = Date.now();
   try {

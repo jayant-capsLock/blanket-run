@@ -176,12 +176,12 @@ npm start                # http://localhost:8787 serves UI + API
 ### Tests
 
 ```bash
-npm test                 # 15 domain tests (server/src/tests/domain.test.ts)
+npm test                 # 17 tests: 15 domain + 2 DynamoDB transaction-retry tests
 npm run smoke            # 29 HTTP end-to-end checks against http://localhost:8787 (or set API_URL)
 ```
 
-- `npm test` covers: 25-way claim race (1 winner, 24 useful conflicts with full-quantity alternatives), idempotent token, edit-vs-claim race, expiry + collect race, full happy path with authorization, mid-route cut → surplus → reroute/return, cancel, reopen, keeper stock, urgency ordering, and live-location authorization/privacy/clearing.
-- `npm run smoke` drives a running server over public HTTP only: race, conflict payload, double-tap idempotency, wrong-volunteer and wrong-shelter auth, route geometry and fallback, live-location privacy across roles and clearing on stop/deliver, post/cancel request, keeper stock, dashboard count, SSE hello. It mutates data, so reset the local demo afterwards.
+- `npm test` covers: 25-way claim race (1 winner, 24 useful conflicts with full-quantity alternatives), idempotent token, edit-vs-claim race, expiry + collect race, full happy path with authorization, mid-route cut → surplus → reroute/return, cancel, reopen, keeper stock, urgency ordering, live-location authorization/privacy/clearing, and `DynamoStore` retrying a `TransactionConflict` cancellation while not retrying a real `ConditionalCheckFailed`.
+- `npm run smoke` drives a running server over public HTTP only: root HTML, race, conflict payload, double-tap idempotency, wrong-volunteer and wrong-shelter auth, route geometry and fallback, live-location privacy across roles and clearing on stop/deliver, post/cancel request, keeper stock, dashboard count, SSE hello. It mutates data, so reset the local demo afterwards.
 
 ### Run against DynamoDB Local (optional)
 
@@ -223,7 +223,7 @@ Check the deployment with the same smoke suite:
 API_URL=https://<id>.lambda-url.ap-south-1.on.aws npx --prefix server tsx server/scripts/smoke.ts
 ```
 
-> **Lambda + live updates**: Lambda instances don't share memory, so the SSE handler in `server/src/lambda.ts` doesn't rely on in-process broadcast. It streams `hello` immediately, then polls the `Events` table and emits a generic `change` event when a newer row appears; every open board refreshes from the API. Streams close cleanly before Lambda's 15-minute limit and the browser's `EventSource` reconnects automatically. Locally (`npm run dev` / `npm start`) the same `/api/events` endpoint broadcasts instantly from memory.
+> **Lambda + live updates**: Lambda instances don't share memory, so the SSE handler in `server/src/lambda.ts` doesn't rely on in-process broadcast. It streams `hello` immediately, then polls the `Events` table and emits a generic `change` event when a newer row appears; every open board refreshes from the API. Streams recycle cleanly after 60 seconds (sending a `retry: 1500` hint) so an abandoned tab frees its concurrency slot quickly — the browser's `EventSource` reconnects automatically, and DynamoDB stays the source of truth. Locally (`npm run dev` / `npm start`) the same `/api/events` endpoint broadcasts instantly from memory.
 
 ### Environment variables
 

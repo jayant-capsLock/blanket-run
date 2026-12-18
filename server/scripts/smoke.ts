@@ -4,7 +4,7 @@
  * Uses only public HTTP endpoints, so it doubles as a check after deploying to AWS.
  * Note: it mutates data — reset the demo afterwards from the UI (local mode only).
  */
-const BASE = process.argv[2] ?? process.env.API_URL ?? 'http://localhost:8787';
+const BASE = (process.argv[2] ?? process.env.API_URL ?? 'http://localhost:8787').replace(/\/+$/, '');
 
 let failures = 0;
 function check(name: string, cond: boolean, extra?: unknown): void {
@@ -42,6 +42,14 @@ async function main() {
   const health = await call('GET', '/api/health');
   check('health responds ok', health.status === 200 && health.data?.ok === true, health.data);
 
+  const pageRes = await fetch(`${BASE}/`);
+  const pageHtml = await pageRes.text();
+  check(
+    'web app root serves the HTML shell',
+    pageRes.status === 200 && (pageRes.headers.get('content-type') ?? '').includes('text/html') && pageHtml.includes('<div id="root">'),
+    pageRes.status,
+  );
+
   const personas = await call('GET', '/api/personas');
   const people: any[] = personas.data?.personas ?? [];
   const vol = people.find((p) => p.userId === 'vol_aarav');
@@ -61,18 +69,29 @@ async function main() {
   const inputs = [
     { pointId: 'pt_nss', sku: 'BLANKET#adult', shelterId: 'sh_paharganj', requestId: 'req_pah_blanket', qty: 10 },
   ];
+  // New AWS accounts default to 10 concurrent Lambda executions. Keep the deployed race
+  // small enough to leave room for any SSE stream still recycling (plus the scheduled
+  // sweep), so Function URL 429s don't mask the conflict logic; the local run and the
+  // 25-way domain test exercise a wider burst.
+  const RACE_SIZE = /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(BASE) ? 12 : 6;
   const race = await Promise.all(
-    Array.from({ length: 12 }, (_, i) =>
-      call('POST', '/api/claims', i % 2 === 0 ? vol.userId : vol2.userId, { ...inputs[0], clientToken: token() }),
-    ),
+    Array.from({ length: RACE_SIZE }, async (_, i) => {
+      const userId = i % 2 === 0 ? vol.userId : vol2.userId;
+      const res = await call('POST', '/api/claims', userId, { ...inputs[0], clientToken: token() });
+      return { ...res, userId };
+    }),
   );
   const won = race.filter((r) => r.status === 201 && r.data?.ok);
   const lost = race.filter((r) => r.status === 409 && r.data?.code === 'CLAIM_CONFLICT');
+  const unexpectedLosers = race
+    .filter((r) => !(r.status === 201 && r.data?.ok) && !(r.status === 409 && r.data?.code === 'CLAIM_CONFLICT'))
+    .map((r) => ({ status: r.status, code: r.data?.code, error: r.data?.error?.code }));
   check('race: exactly one claim wins', won.length === 1, { won: won.length, statuses: race.map((r) => r.status) });
-  check('race: every loser gets CLAIM_CONFLICT', lost.length === race.length - 1, lost.length);
-  const winnerUserId = (won[0]?.data?.claim?.volunteerId ?? vol.userId) as string;
+  check('race: every loser gets CLAIM_CONFLICT', lost.length === race.length - 1, { lost: lost.length, unexpectedLosers });
+  const winnerUserId = (won[0]?.data?.claim?.volunteerId ?? won[0]?.userId ?? vol.userId) as string;
   const winner = race.find((r) => r.status === 201)?.data?.claim;
-  const loserSample = lost[0]?.data;
+  // Look at a conflict returned to the *other* volunteer, so "who holds it" is the winner.
+  const loserSample = (lost.find((l) => l.userId !== winnerUserId) ?? lost[0])?.data;
   check(
     'conflict explains who holds it and offers alternatives',
     !!loserSample?.message && loserSample?.details?.heldBy?.volunteerName === winner?.volunteerName && loserSample?.alternatives?.length >= 1,
