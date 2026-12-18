@@ -1404,14 +1404,194 @@ textarea.inp:focus {
   box-shadow: 0 0 0 3px rgba(31, 174, 99, 0.24);
 }
 
-.route-map {
-  display: block;
-  width: 100%;
-  height: auto;
+.route-card.static {
+  cursor: default;
 }
 
-.route-card .route-map {
-  height: 172px;
+.route-card.static:hover {
+  border-color: var(--line);
+}
+
+/* Leaflet canvas sits in a stacking context so tiles/controls never cover sheets or tabs. */
+.route-map {
+  position: relative;
+  z-index: 0;
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  background-color: #eef2ef;
+  background-image: linear-gradient(#e2e9e5 1px, transparent 1px),
+    linear-gradient(90deg, #e2e9e5 1px, transparent 1px);
+  background-size: 30px 30px;
+}
+
+.route-map-canvas {
+  position: absolute;
+  inset: 0;
+}
+
+.route-map .leaflet-container {
+  background: transparent;
+  font-family: inherit;
+  outline: none;
+}
+
+.route-map .leaflet-tile-pane {
+  filter: saturate(0.72) contrast(0.96) brightness(1.03);
+}
+
+.route-map .leaflet-control-attribution {
+  padding: 1px 6px;
+  border-top-left-radius: 6px;
+  background: rgba(255, 255, 255, 0.86);
+  color: #46554d;
+  font: 500 9px/1.5 Inter, system-ui, sans-serif;
+}
+
+.route-map .leaflet-control-attribution a {
+  color: #2c5e46;
+}
+
+.map-credit {
+  position: absolute;
+  left: 6px;
+  bottom: 5px;
+  z-index: 620;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.86);
+  color: #46554d;
+  font-size: 9px;
+  line-height: 1.5;
+  font-weight: 500;
+  pointer-events: none;
+}
+
+.map-offline {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  z-index: 640;
+  padding: 4px 8px;
+  border: 1px solid var(--warnline);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--warn);
+  font-size: 11px;
+  line-height: 15px;
+  font-weight: 600;
+  text-align: center;
+  pointer-events: none;
+}
+
+.map-zoom {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 700;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.map-zoom button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  font: 600 18px/1 Inter, system-ui, sans-serif;
+  box-shadow: 0 2px 6px rgba(11, 20, 16, 0.16);
+  cursor: pointer;
+}
+
+.map-zoom button:hover {
+  background: var(--tint);
+  border-color: var(--ring);
+}
+
+/* Pins: green ring = pickup, dark square = shelter, pulsing dot = live position. */
+.map-ico {
+  border: 0;
+  background: none;
+}
+
+.map-pin {
+  position: relative;
+  display: block;
+  box-sizing: border-box;
+  width: 26px;
+  height: 26px;
+  border: 4px solid var(--g);
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 8px rgba(11, 20, 16, 0.32);
+}
+
+.map-pin.pickup::after {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  background: var(--g);
+}
+
+.map-pin.shelter {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 3px solid #fff;
+  border-radius: 7px;
+  background: var(--ink);
+}
+
+.map-pin.shelter::after {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: #fff;
+}
+
+.map-pin.you {
+  width: 22px;
+  height: 22px;
+  border: 3px solid #fff;
+  background: var(--ring);
+  animation: mapPulse 2s ease-out infinite;
+}
+
+@keyframes mapPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(31, 174, 99, 0.45), 0 2px 8px rgba(11, 20, 16, 0.3);
+  }
+  100% {
+    box-shadow: 0 0 0 14px rgba(31, 174, 99, 0), 0 2px 8px rgba(11, 20, 16, 0.3);
+  }
+}
+
+.route-map .leaflet-tooltip.map-tip {
+  max-width: 150px;
+  padding: 3px 7px;
+  overflow: hidden;
+  border: 1.5px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 2px 8px rgba(11, 20, 16, 0.16);
+  color: var(--ink);
+  font: 700 11px/1.25 Inter, system-ui, sans-serif;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 1;
+}
+
+.route-map .leaflet-tooltip.map-tip::before {
+  display: none;
 }
 
 .route-foot {
@@ -1447,10 +1627,6 @@ textarea.inp:focus {
   border-radius: 14px;
   overflow: hidden;
   background: #eef2ef;
-}
-
-.route-frame .route-map {
-  height: 240px;
 }
 
 .route-stops {
@@ -1497,6 +1673,120 @@ textarea.inp:focus {
   border-color: var(--ink);
   border-radius: 3px;
   background: var(--ink);
+}
+
+a.btn {
+  text-decoration: none;
+}
+
+/* Live-location controls and status (volunteer route sheet + shelter arrivals). */
+.live-box {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1.5px solid var(--line);
+  border-radius: 14px;
+  background: var(--tint);
+}
+
+.live-box .live-copy {
+  margin: 8px 0 0;
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 19px;
+}
+
+.live-box .fine {
+  margin: 6px 0 0;
+}
+
+.live-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--g);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.live-state .live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ring);
+  box-shadow: 0 0 0 4px rgba(31, 174, 99, 0.18);
+  animation: liveBeat 1.6s ease-in-out infinite;
+}
+
+.live-state.waiting {
+  color: var(--muted);
+}
+
+.live-state.waiting .live-dot {
+  background: var(--amber);
+  box-shadow: 0 0 0 4px rgba(226, 104, 44, 0.16);
+}
+
+@keyframes liveBeat {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.3);
+    opacity: 0.65;
+  }
+}
+
+.link-btn {
+  padding: 4px 2px;
+  border: 0;
+  background: none;
+  color: var(--g);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.link-btn:hover {
+  color: var(--ink);
+}
+
+.fine {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.warn-text {
+  margin: 8px 0 0;
+  color: var(--warn);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.live-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin: 10px 0 0;
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.live-line.muted {
+  color: var(--muted);
+}
+
+.live-line .ic {
+  flex: none;
+  color: var(--muted);
 }
 
 /* ------------------------------ Sheets / modals -------------------------- */

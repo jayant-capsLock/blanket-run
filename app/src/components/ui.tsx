@@ -55,6 +55,13 @@ const ICON_PATHS: Record<string, ReactNode> = {
   ),
   back: <path d="M15 5l-7 7 7 7" />,
   nav: <path d="M12 3 4.5 20.5 12 16.5l7.5 4z" />,
+  locate: (
+    <>
+      <circle cx="12" cy="12" r="3" />
+      <circle cx="12" cy="12" r="7.5" />
+      <path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22" />
+    </>
+  ),
   blanket: (
     <>
       <rect x="3" y="5" width="18" height="14" rx="3" />

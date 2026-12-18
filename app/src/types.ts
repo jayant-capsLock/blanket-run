@@ -108,6 +108,19 @@ export interface ClaimDTO {
   isActive: boolean;
   isSurplus: boolean;
   expiresInMs: number;
+  /** Present only while the volunteer is sharing location on this active pickup, and only for them and the receiving shelter. */
+  volunteerLat?: number;
+  volunteerLng?: number;
+  locationAccuracyM?: number;
+  locationAt?: number;
+}
+
+export interface RoadRoute {
+  source: 'osrm' | 'straight-line';
+  distanceM: number;
+  durationS: number;
+  /** [lat, lng] pairs. */
+  path: [number, number][];
 }
 
 export interface EventRow {

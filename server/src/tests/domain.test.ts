@@ -501,3 +501,51 @@ test('urgency score follows the visible weights and ranks the cold, urgent, big,
   // sorted descending
   for (let i = 1; i < open.length; i++) assert.ok(open[i - 1].score >= open[i].score);
 });
+
+test('live location: only the carrying volunteer shares it; only they and the receiving shelter can see it', async () => {
+  const { service, user } = await setup();
+  const aarav = user('vol_aarav');
+  const aarti = user('vol_aarti');
+  const anjali = user('sh_anjali'); // Paharganj Night Shelter (the receiver)
+  const farah = user('sh_farah'); // a different shelter
+  const out = await service.claim(aarav, claimInput({ qty: 10 }));
+  assert.ok(out.ok);
+  const claimId = (out as any).claim.claimId;
+  await service.collect(aarav, claimId);
+
+  // Only the carrying volunteer can post; nobody else.
+  await assert.rejects(() => service.updateLocation(aarti, claimId, { sharing: true, lat: 28.65, lng: 77.21, accuracyM: 10 }), /carrying this pickup/i);
+  await assert.rejects(() => service.updateLocation(anjali, claimId, { sharing: true, lat: 28.65, lng: 77.21, accuracyM: 10 }), /carrying this pickup/i);
+  // Coordinates are validated.
+  await assert.rejects(() => service.updateLocation(aarav, claimId, { sharing: true, lat: 999, lng: 77.21, accuracyM: 10 }), /valid latitude/i);
+
+  const shared = await service.updateLocation(aarav, claimId, { sharing: true, lat: 28.65012, lng: 77.21123, accuracyM: 14.6 });
+  assert.equal(shared.volunteerLat, 28.65012);
+  assert.equal(shared.volunteerLng, 77.21123);
+  assert.equal(shared.locationAccuracyM, 15);
+  assert.ok(shared.locationAt && shared.locationAt > 0);
+
+  const claimOf = async (u: UserRow) => (await service.bootstrap(u)).claims.find((c) => c.claimId === claimId)!;
+  const own = await claimOf(aarav);
+  assert.equal(own.volunteerLat, 28.65012, 'the volunteer sees their own fix');
+  assert.equal((await claimOf(anjali)).volunteerLng, 77.21123, 'the receiving shelter sees the live fix');
+  assert.equal((await claimOf(farah)).volunteerLat, undefined, 'another shelter must not see the location');
+  assert.equal((await claimOf(aarti)).volunteerLat, undefined, 'another volunteer must not see the location');
+  assert.equal((await claimOf(user('org_nisha'))).volunteerLat, undefined, 'the organiser overview does not expose location');
+  // High-frequency pings are not activity-feed noise.
+  const activity = (await service.bootstrap(aarav)).activity;
+  assert.ok(activity.every((e) => e.change !== 'LOCATION'));
+
+  // Stopping clears it for the shelter too.
+  const stopped = await service.updateLocation(aarav, claimId, { sharing: false });
+  assert.equal(stopped.volunteerLat, undefined);
+  assert.equal(stopped.locationAt, undefined);
+  assert.equal((await claimOf(anjali)).volunteerLat, undefined);
+
+  // Delivering clears it and closes sharing for good.
+  await service.updateLocation(aarav, claimId, { sharing: true, lat: 28.65, lng: 77.21, accuracyM: 10 });
+  const delivered = await service.deliver(aarav, claimId);
+  assert.equal(delivered.volunteerLat, undefined);
+  assert.equal(delivered.locationAt, undefined);
+  await assert.rejects(() => service.updateLocation(aarav, claimId, { sharing: true, lat: 28.65, lng: 77.21, accuracyM: 10 }), /active/i);
+});

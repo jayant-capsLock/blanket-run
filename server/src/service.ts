@@ -24,6 +24,7 @@ import {
   releaseExpiredClaims,
   rerouteSurplus,
   returnSurplus,
+  updateVolunteerLocation,
 } from './domain/claims.js';
 import { cancelRequest, createRequest, editRequest, type RequestChanges } from './domain/requests.js';
 import { addStock } from './domain/stock.js';
@@ -189,8 +190,11 @@ export class BlanketService {
   private enrichClaim(claim: ClaimRow, points: Map<string, PointRow>, requests: Map<string, RequestRow>, now: number): ClaimDTO {
     const key = `${claim.shelterId}|${claim.requestId}`;
     const req = requests.get(key);
-    return {
-      ...claim,
+    // Live location is only carried while the pickup is active. Cleared fields are stored as
+    // nulls, so strip them here and only re-attach numbers when they mean something.
+    const { volunteerLat, volunteerLng, locationAccuracyM, locationAt, ...rest } = claim;
+    const dto: ClaimDTO = {
+      ...rest,
       sku: skuOf(claim.category, claim.size),
       itemLabel: labelOf(claim.category, claim.size),
       pointName: points.get(claim.pointId)?.name ?? claim.pointId,
@@ -201,6 +205,26 @@ export class BlanketService {
       isSurplus: claim.status === 'COLLECTED' && claim.qtyForRequest === 0 && claim.surplus > 0,
       expiresInMs: claim.status === 'CLAIMED' ? Math.max(0, claim.expiresAt - now) : 0,
     };
+    if (
+      dto.isActive &&
+      typeof locationAt === 'number' &&
+      locationAt > 0 &&
+      typeof volunteerLat === 'number' &&
+      typeof volunteerLng === 'number'
+    ) {
+      dto.volunteerLat = volunteerLat;
+      dto.volunteerLng = volunteerLng;
+      dto.locationAt = locationAt;
+      if (typeof locationAccuracyM === 'number') dto.locationAccuracyM = locationAccuracyM;
+    }
+    return dto;
+  }
+
+  /** A volunteer sees their own live location; the receiving shelter sees it; nobody else does. */
+  private canSeeLiveLocation(viewer: UserRow, claim: ClaimDTO): boolean {
+    if (viewer.role === 'shelter') return viewer.shelterId === claim.shelterId;
+    if (viewer.role === 'volunteer') return viewer.userId === claim.volunteerId;
+    return false;
   }
 
   async bootstrap(actor: UserRow): Promise<BootstrapDTO> {
@@ -238,9 +262,19 @@ export class BlanketService {
     const claims = claimsRaw
       .map((c) => this.enrichClaim(c, pointMap, requestMap, now))
       .sort((a, b) => (activeRank[a.status] ?? 9) - (activeRank[b.status] ?? 9) || b.updatedAt - a.updatedAt)
-      .slice(0, 80);
+      .slice(0, 80)
+      .map((c) => {
+        if (c.locationAt === undefined || this.canSeeLiveLocation(actor, c)) return c;
+        const { volunteerLat, volunteerLng, locationAccuracyM, locationAt, ...withoutLocation } = c;
+        return withoutLocation;
+      });
 
-    const activity = events.sort((a, b) => b.time - a.time).slice(0, 25);
+    // Location pings write Event rows only so the Lambda SSE poll notices them; they are
+    // not activity a person needs to read, so keep them out of the feed.
+    const activity = events
+      .filter((e) => e.change !== 'LOCATION')
+      .sort((a, b) => b.time - a.time)
+      .slice(0, 25);
 
     return { me: actor, now, leaseMs: this.ctx.leaseMs, points: pointsWithStock, requests, claims, activity, dashboard };
   }
@@ -437,6 +471,16 @@ export class BlanketService {
   async reroute(actor: UserRow, claimId: string, shelterId: string, requestId: string): Promise<ClaimDTO> {
     await rerouteSurplus(this.ctx, actor, { claimId, shelterId, requestId });
     this.changed('reroute');
+    return this.getClaimDTO(claimId);
+  }
+
+  async updateLocation(
+    actor: UserRow,
+    claimId: string,
+    input: { sharing: boolean; lat?: number; lng?: number; accuracyM?: number },
+  ): Promise<ClaimDTO> {
+    await updateVolunteerLocation(this.ctx, actor, claimId, input);
+    this.changed('location');
     return this.getClaimDTO(claimId);
   }
 

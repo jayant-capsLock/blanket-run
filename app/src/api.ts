@@ -1,4 +1,4 @@
-import type { Bootstrap, ClaimDTO, ConflictInfo, EditResult, RequestDTO, Role, StockRow, User, Category, Size, Dashboard } from './types';
+import type { Bootstrap, ClaimDTO, ConflictInfo, EditResult, RequestDTO, RoadRoute, Role, StockRow, User, Category, Size, Dashboard } from './types';
 
 const API_BASE = (import.meta.env.VITE_API_URL as string | undefined) ?? '';
 
@@ -92,6 +92,23 @@ export const client = {
   sweep: (userId: string) => api<{ released: string[] }>('POST', '/api/admin/sweep', userId, {}),
   reset: (userId: string) => api<{ ok: true }>('POST', '/api/admin/reset', userId, {}),
   dashboard: (userId: string) => api<{ dashboard: Dashboard }>('GET', '/api/dashboard', userId),
+  route: (
+    userId: string,
+    from: { lat: number; lng: number },
+    to: { lat: number; lng: number },
+  ) =>
+    api<{ route: RoadRoute }>(
+      'GET',
+      `/api/route?fromLat=${from.lat}&fromLng=${from.lng}&toLat=${to.lat}&toLng=${to.lng}`,
+      userId,
+    ),
+  shareLocation: (userId: string, claimId: string, input: { lat: number; lng: number; accuracyM: number }) =>
+    api<{ claim: ClaimDTO }>('POST', `/api/claims/${encodeURIComponent(claimId)}/location`, userId, {
+      sharing: true,
+      ...input,
+    }),
+  stopLocation: (userId: string, claimId: string) =>
+    api<{ claim: ClaimDTO }>('POST', `/api/claims/${encodeURIComponent(claimId)}/location`, userId, { sharing: false }),
 };
 
 export function newClientToken(): string {

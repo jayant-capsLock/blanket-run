@@ -1,5 +1,6 @@
 import type { BlanketService } from '../service.js';
 import { AppError } from '../domain/util.js';
+import { fetchRoadRoute } from '../routing.js';
 import type { UserRow } from '../types.js';
 
 /**
@@ -61,6 +62,23 @@ export async function handleApi(service: BlanketService, req: ApiRequest): Promi
     return ok(200, { ...(await service.bootstrap(actor)) });
   }
 
+  // Road geometry for the map. Cached per warm instance; falls back to a straight line
+  // tagged `straight-line` when OSRM is unreachable, so the map always has something to draw.
+  if (method === 'GET' && path === '/api/route') {
+    await requireUser(service, req); // sign-in required, so this cannot be used as an open routing proxy
+    const nums = ['fromLat', 'fromLng', 'toLat', 'toLng'].map((k) => Number(req.query.get(k)));
+    const [fromLat, fromLng, toLat, toLng] = nums as [number, number, number, number];
+    const valid =
+      nums.every(Number.isFinite) &&
+      Math.abs(fromLat) <= 90 &&
+      Math.abs(toLat) <= 90 &&
+      Math.abs(fromLng) <= 180 &&
+      Math.abs(toLng) <= 180;
+    if (!valid) throw new AppError(400, 'BAD_LOCATION', 'Valid from/to coordinates are required');
+    const route = await fetchRoadRoute({ lat: fromLat, lng: fromLng }, { lat: toLat, lng: toLng });
+    return ok(200, { route });
+  }
+
   if (method === 'GET' && path === '/api/dashboard') {
     return ok(200, { dashboard: await service.dashboard() });
   }
@@ -94,6 +112,20 @@ export async function handleApi(service: BlanketService, req: ApiRequest): Promi
     const claimId = decodeURIComponent(m[1]);
     const body = objectBody(req);
     const claim = await service.reroute(actor, claimId, String(body.shelterId ?? ''), String(body.requestId ?? ''));
+    return ok(200, { claim });
+  }
+
+  // Opt-in live location for a pickup the volunteer is carrying. POST lat/lng while
+  // sharing is on; POST { sharing: false } to stop (and clear it for the shelter).
+  m = path.match(/^\/api\/claims\/([^/]+)\/location$/);
+  if (method === 'POST' && m) {
+    const claimId = decodeURIComponent(m[1]);
+    const body = objectBody(req);
+    const sharing = body.sharing !== false;
+    const claim = await service.updateLocation(actor, claimId, {
+      sharing,
+      ...(sharing ? { lat: Number(body.lat), lng: Number(body.lng), accuracyM: Number(body.accuracyM ?? 0) } : {}),
+    });
     return ok(200, { claim });
   }
 

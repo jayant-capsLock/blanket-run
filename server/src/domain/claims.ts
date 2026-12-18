@@ -225,7 +225,16 @@ export async function deliverClaim(
         { attr: 'volunteerId', op: '=', value: actor.userId },
         { attr: 'qtyForRequest', op: '=', value: qty },
       ],
-      set: { status: 'DELIVERED', deliveredAt: now, updatedAt: now },
+      set: {
+        status: 'DELIVERED',
+        deliveredAt: now,
+        updatedAt: now,
+        // Live location stops the moment the handover is marked; the shelter only needs the pickup.
+        volunteerLat: null,
+        volunteerLng: null,
+        locationAccuracyM: null,
+        locationAt: null,
+      },
     },
     {
       kind: 'update',
@@ -533,6 +542,83 @@ export async function returnSurplus(ctx: DomainCtx, actor: UserRow, claimId: str
     ]);
   } catch (err) {
     if (err instanceof TxCanceledError) throw new AppError(409, 'CONFLICT', 'Pickup changed. Please refresh.');
+    throw err;
+  }
+  return (await ctx.store.get('Claims', { claimId })) as ClaimRow;
+}
+
+function round5(n: number): number {
+  return Math.round(n * 1e5) / 1e5;
+}
+
+/**
+ * Live location for the pickup the volunteer is carrying. This is opt-in from the
+ * volunteer's browser (watchPosition) and only the receiving shelter can read it back via
+ * bootstrap. Location writes never touch updatedAt or the activity feed; they add a
+ * `LOCATION` event row so the Lambda SSE stream wakes up on a new row.
+ */
+export async function updateVolunteerLocation(
+  ctx: DomainCtx,
+  actor: UserRow,
+  claimId: string,
+  input: { sharing: boolean; lat?: number; lng?: number; accuracyM?: number },
+): Promise<ClaimRow> {
+  const claim = await mustGetClaim(ctx.store, claimId);
+  if (actor.role !== 'volunteer' || claim.volunteerId !== actor.userId) {
+    throw new AppError(403, 'FORBIDDEN', 'Only the volunteer carrying this pickup can share its location');
+  }
+  if (!activeClaimStatus(claim.status)) {
+    throw new AppError(409, 'NOT_TRACKABLE', 'Live location can only be shared while the pickup is active');
+  }
+  const now = ctx.now();
+  let set: Record<string, unknown>;
+  if (input.sharing) {
+    const lat = Number(input.lat);
+    const lng = Number(input.lng);
+    const accuracyM = Number(input.accuracyM ?? 0);
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+      throw new AppError(400, 'BAD_LOCATION', 'A valid latitude and longitude are required');
+    }
+    if (!Number.isFinite(accuracyM) || accuracyM < 0 || accuracyM > 100_000) {
+      throw new AppError(400, 'BAD_LOCATION', 'Accuracy must be between 0 and 100,000 metres');
+    }
+    set = {
+      volunteerLat: round5(lat),
+      volunteerLng: round5(lng),
+      locationAccuracyM: Math.round(accuracyM),
+      locationAt: now,
+    };
+  } else {
+    set = { volunteerLat: null, volunteerLng: null, locationAccuracyM: null, locationAt: null };
+  }
+
+  const ops: TxOp[] = [
+    {
+      kind: 'update',
+      table: 'Claims',
+      key: { claimId },
+      conds: [
+        { attr: 'status', op: '=', value: claim.status },
+        { attr: 'volunteerId', op: '=', value: actor.userId },
+      ],
+      set,
+    },
+    {
+      kind: 'put',
+      table: 'Events',
+      item: eventItem(now, `CLM#${claimId}`, 'LOCATION', actor.userId, {
+        claimId,
+        requestId: claim.requestId,
+        ...(input.sharing ? { meta: 'sharing' } : {}),
+      }),
+    },
+  ];
+  try {
+    await ctx.store.transact(ops);
+  } catch (err) {
+    if (err instanceof TxCanceledError) {
+      throw new AppError(409, 'NOT_TRACKABLE', 'This pickup is no longer active, so location sharing stopped');
+    }
     throw err;
   }
   return (await ctx.store.get('Claims', { claimId })) as ClaimRow;

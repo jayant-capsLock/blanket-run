@@ -109,8 +109,74 @@ async function main() {
   const collected = await call('POST', `/api/claims/${claimId}/collect`, winnerUserId, {});
   check('winner collects', collected.status === 200 && collected.data?.claim?.status === 'COLLECTED', collected.data);
 
+  // --- road route + opt-in live location ---------------------------------------------
+  const routeAnon = await call('GET', '/api/route?fromLat=28.6883&fromLng=77.209&toLat=28.6448&toLng=77.211');
+  check('route requires a signed-in user', routeAnon.status === 401, routeAnon.status);
+  const routeRes = await call(
+    'GET',
+    '/api/route?fromLat=28.6883&fromLng=77.209&toLat=28.6448&toLng=77.211',
+    winnerUserId,
+  );
+  const road = routeRes.data?.route;
+  check(
+    'route returns road geometry or an honest straight-line fallback',
+    routeRes.status === 200 &&
+      ['osrm', 'straight-line'].includes(road?.source) &&
+      road?.distanceM > 1000 &&
+      road?.durationS > 60 &&
+      Array.isArray(road?.path) &&
+      road.path.length >= 2,
+    road && { source: road.source, distanceM: road.distanceM, points: road.path?.length },
+  );
+
+  const badShare = await call('POST', `/api/claims/${claimId}/location`, vol2.userId, {
+    lat: 28.6685,
+    lng: 77.2095,
+    accuracyM: 14,
+  });
+  check('only the carrying volunteer can share live location', badShare.status === 403, badShare.status);
+  const shared = await call('POST', `/api/claims/${claimId}/location`, winnerUserId, {
+    lat: 28.6685,
+    lng: 77.2095,
+    accuracyM: 14,
+  });
+  check('carrying volunteer shares a live fix', shared.status === 200 && shared.data?.claim?.volunteerLat === 28.6685, shared.data);
+  const shelterMap = (await call('GET', '/api/bootstrap', sh.userId)).data;
+  const otherShelterMap = (await call('GET', '/api/bootstrap', sh2.userId)).data;
+  const otherVolMap = (await call('GET', '/api/bootstrap', vol2.userId)).data;
+  const orgMap = (await call('GET', '/api/bootstrap', 'org_nisha')).data;
+  const locOf = (data: any) => data?.claims?.find((c: any) => c.claimId === claimId);
+  check('receiving shelter sees the live fix', locOf(shelterMap)?.volunteerLat === 28.6685 && locOf(shelterMap)?.locationAccuracyM === 14, locOf(shelterMap));
+  check(
+    'other shelter, other volunteer and organiser do not see the location',
+    locOf(otherShelterMap)?.volunteerLat === undefined &&
+      locOf(otherVolMap)?.volunteerLat === undefined &&
+      locOf(orgMap)?.volunteerLat === undefined,
+  );
+  const otherVolActivity = (await call('GET', '/api/bootstrap', vol2.userId)).data?.activity ?? [];
+  check(
+    'location pings stay out of the activity feed',
+    !shelterMap?.activity?.some((e: any) => e.change === 'LOCATION') &&
+      !otherVolActivity.some((e: any) => e.change === 'LOCATION'),
+  );
+  const stopped = await call('POST', `/api/claims/${claimId}/location`, winnerUserId, { sharing: false });
+  const shelterAfterStop = (await call('GET', '/api/bootstrap', sh.userId)).data;
+  check(
+    'stopping sharing clears the location for the shelter',
+    stopped.status === 200 && stopped.data?.claim?.volunteerLat === undefined && locOf(shelterAfterStop)?.volunteerLat === undefined,
+  );
+  await call('POST', `/api/claims/${claimId}/location`, winnerUserId, { lat: 28.655, lng: 77.21, accuracyM: 10 });
+
   const delivered = await call('POST', `/api/claims/${claimId}/deliver`, winnerUserId, {});
-  check('winner delivers', delivered.status === 200 && delivered.data?.claim?.status === 'DELIVERED', delivered.data);
+  check(
+    'winner delivers and live location is cleared',
+    delivered.status === 200 && delivered.data?.claim?.status === 'DELIVERED' && delivered.data.claim.volunteerLat === undefined,
+    delivered.data,
+  );
+  const afterDeliver = (await call('GET', '/api/bootstrap', sh.userId)).data;
+  check('shelter no longer sees a location after delivery', locOf(afterDeliver)?.volunteerLat === undefined);
+  const lateShare = await call('POST', `/api/claims/${claimId}/location`, winnerUserId, { lat: 28.65, lng: 77.21 });
+  check('location sharing is refused once the pickup is delivered', lateShare.status === 409, lateShare.status);
 
   const wrongShelter = await call('POST', `/api/claims/${claimId}/confirm`, sh2.userId, {});
   check('other shelter cannot confirm', wrongShelter.status === 403, wrongShelter.status);

@@ -3,10 +3,14 @@ import { client } from '../api';
 import {
   formatCountdown,
   formatNeededBy,
+  haversineKm,
   plural,
+  round1,
   timeAgo,
 } from '../format';
+import type { GeoFix } from '../route';
 import type { Category, ClaimDTO, RequestDTO } from '../types';
+import { ClaimRoutePreview, routeForClaim } from './ClaimRoute';
 import type { ViewProps } from './props';
 import { Badge, EmptyState, Icon, Sheet, Stepper, Track } from './ui';
 
@@ -496,34 +500,89 @@ function ShelterArrivals({ data, userId, clock, refresh, notify }: ShelterBasePr
       {onTheWay.length > 0 ? (
         <>
           <h2 className="sec">On the way</h2>
-          <div className="card flat mt-12">
-            <div className="list">
-              {onTheWay.map((c) => {
-                const item = c.itemLabel.toLowerCase();
-                const badge = claimBadge(c);
-                return (
-                  <div key={c.claimId} className="list-row">
-                    <div className="lr-main">
-                      <strong>
-                        {plural(c.qtyForRequest, item)} · {c.volunteerName}
-                      </strong>
-                      <span className="lr-sub">
-                        {c.status === 'CLAIMED'
-                          ? `Claimed from ${c.pointName} · lease ${formatCountdown(Math.max(0, c.expiresAt - clock))} left`
-                          : `Collected ${timeAgo(c.collectedAt ?? c.updatedAt, clock)} · from ${c.pointName}`}
-                      </span>
-                    </div>
+          <div className="stack">
+            {onTheWay.map((c) => {
+              const item = c.itemLabel.toLowerCase();
+              const badge = claimBadge(c);
+              const info = routeForClaim(c, data);
+              const req = data.requests.find((r) => r.shelterId === c.shelterId && r.requestId === c.requestId);
+              const hasLoc =
+                typeof c.locationAt === 'number' &&
+                typeof c.volunteerLat === 'number' &&
+                typeof c.volunteerLng === 'number';
+              // A ping older than two minutes means the phone stopped sharing (tab closed, GPS lost).
+              const fresh = hasLoc && clock - c.locationAt! < 120_000;
+              const fix: GeoFix | null = fresh
+                ? { lat: c.volunteerLat!, lng: c.volunteerLng!, accuracyM: c.locationAccuracyM ?? 0, at: c.locationAt! }
+                : null;
+              const kmAway = fix && req ? round1(haversineKm(fix.lat, fix.lng, req.lat, req.lng)) : null;
+              const ageSec = hasLoc ? Math.max(0, Math.round((clock - c.locationAt!) / 1000)) : 0;
+              return (
+                <article key={c.claimId} className="card">
+                  <div className="row between">
                     <Badge tone={badge.tone}>{badge.text}</Badge>
+                    <span className="by">
+                      <Icon name="clock" size={16} />
+                      {c.status === 'CLAIMED'
+                        ? `Lease ${formatCountdown(Math.max(0, c.expiresAt - clock))} left`
+                        : `Collected ${timeAgo(c.collectedAt ?? c.updatedAt, clock)}`}
+                    </span>
                   </div>
-                );
-              })}
-            </div>
+                  <h3>
+                    {plural(c.qtyForRequest, item)} with {c.volunteerName}
+                  </h3>
+                  <div className="meta">
+                    <Icon name="pin" size={16} />
+                    <span>
+                      {c.status === 'CLAIMED' ? (
+                        <>
+                          Reserved at <b>{c.pointName}</b> · waiting for pickup
+                        </>
+                      ) : (
+                        <>
+                          Picked up from <b>{c.pointName}</b> · heading to {c.shelterName}
+                        </>
+                      )}
+                    </span>
+                  </div>
+                  {info ? (
+                    <ClaimRoutePreview
+                      info={info}
+                      userId={userId}
+                      progress={c.status === 'CLAIMED' ? 0 : 0.5}
+                      fix={fix}
+                      fixLabel={fix ? `${c.volunteerName.split(' ')[0]} · live` : undefined}
+                      height={156}
+                    />
+                  ) : null}
+                  {fix && kmAway !== null ? (
+                    <p className="live-line">
+                      <span className="live-state">
+                        <i className="live-dot" />
+                        Live location
+                      </span>{' '}
+                      <b>{kmAway} km away</b> · updated {ageSec < 5 ? 'just now' : `${ageSec}s ago`}
+                    </p>
+                  ) : hasLoc ? (
+                    <p className="live-line muted">
+                      <Icon name="pin" size={14} /> Last seen {timeAgo(c.locationAt!, clock)} · sharing is off now
+                    </p>
+                  ) : c.status === 'COLLECTED' ? (
+                    <p className="live-line muted">
+                      Live location not shared. The map follows the pickup status and updates when they mark delivered.
+                    </p>
+                  ) : null}
+                </article>
+              );
+            })}
           </div>
         </>
       ) : null}
 
       <p className="foot">
-        Confirming receipt marks the pickup delivered on the impact dashboard — it is the last step of the claim → delivered measure.
+        Live dots come from the volunteer's browser GPS while they keep sharing; the map preview always shows the road route from real
+        coordinates. Confirming receipt marks the pickup delivered on the impact dashboard — the last step of the claim → delivered
+        measure.
       </p>
     </div>
   );

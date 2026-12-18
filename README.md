@@ -22,8 +22,8 @@ Blanket Run is the shared board those three people look at. Every claim moves st
 
 | Role | Tabs in the app | What they do |
 | --- | --- | --- |
-| **Volunteer** (Aarav, Aarti, Kabir) | Pickups · My claims · Stock | See shelter requests ranked by a transparent cold-night urgency score, pick a donation point, claim exact quantities (45-minute lease), check the pickup → shelter **route map** (preview + *Your route* sheet with stops and an Open in Google Maps link), collect, deliver, re-route a surplus that the shelter no longer needs, or return it to the point. |
-| **Shelter coordinator** (Dev, Farah, Sister Anjali) | Requests · Arrivals · History | Post what tonight needs, edit quantity/urgency/needed-by, cancel, and confirm receipt in **Arrivals** so a delivery counts as impact. |
+| **Volunteer** (Aarav, Aarti, Kabir) | Pickups · My claims · Stock | See shelter requests ranked by a transparent cold-night urgency score, pick a donation point, claim exact quantities (45-minute lease), check the pickup → shelter **street map** (OpenStreetMap tiles + OSRM road route preview, *Your route* sheet with stops, opt-in live location and a Google Maps link), collect, deliver, re-route a surplus that the shelter no longer needs, or return it to the point. |
+| **Shelter coordinator** (Dev, Farah, Sister Anjali) | Requests · Arrivals · History | Post what tonight needs, edit quantity/urgency/needed-by, cancel, watch **live volunteer dots** on the Arrivals maps while volunteers opt in to share, and confirm receipt in **Arrivals** so a delivery counts as impact. |
 | **Point keeper** (Meera, Rohan, Imran) | Intake · Handovers · Stock | Count donor drop-offs on steppers in **Intake**, watch reserved pickups in **Handovers**, and see free vs. reserved stock in **Stock**. |
 | **Organiser** (Nisha) | Overview · Shelters · Volunteers | Read-only picture of the whole night: delivered/median/unmet tiles, most urgent unmet requests, the pickup pipeline, live activity, shelter-by-shelter need and volunteer activity. |
 | **Donor** (no account) | — | Walks up to a point; the keeper logs the drop-off in seconds. |
@@ -54,11 +54,15 @@ The headline adapts to the failure — stock gone, request covered or cancelled,
 
 ![Mid-route cut creates a surplus card with one-tap reroute](docs/screenshots/mid-route-cut.jpg)
 
-**2b. Route map, built from the real coordinates.** Each active pickup in **My claims** shows a map preview of the route from the collection point to the shelter, with straight-line distance and an estimated ride time. Tapping it opens **Your route**: the two stops, the claim's lease or pickup time, a status-driven progress pin (at the point → on the way → arrived), the next action (**Mark collected** / **Mark delivered**) and **Open in Google Maps** for real turn-by-turn directions. The map is a hand-drawn SVG (no tile keys, works offline in the demo); the pin follows the claim's status rather than pretending to know live GPS, and the footnote says so.
+**2b. Real street maps and opt-in live location.** Each active pickup in **My claims** shows a real street-map preview (Leaflet + OpenStreetMap tiles) of the route from the collection point to the shelter, drawn along the OSRM driving geometry from our cached `/api/route` endpoint, with road distance and ETA. If OSRM is unreachable the app draws a straight line and labels it `straight-line` — a guess is never presented as a road route. Tapping the preview opens **Your route**: a zoomable map, both stops, the claim's lease or pickup time, a status-aware progress line (at the point → on the way → arrived), the next action (**Mark collected** / **Mark delivered**) and **Open in Google Maps** for turn-by-turn directions.
 
-![Your route sheet with map, stops and open-in-maps](docs/screenshots/route-sheet.jpg)
+Live location is **strictly opt-in per pickup**. When the volunteer taps **Share live location**, `navigator.geolocation.watchPosition` feeds the browser's real GPS fixes to `POST /api/claims/:id/location` (first fix, then at most every ~7 s or after ~35 m of movement) while the claim is active. Only the carrying volunteer and the receiving shelter's **Arrivals** map receive those coordinates; other volunteers, other shelters and the organiser never do, and pings stay out of the activity feed. The volunteer's sheet and the shelter's Arrivals card show the live pin, GPS accuracy radius, distance/ETA and last-update age. Sharing stops and the coordinates are cleared when the volunteer taps **Stop sharing**, marks delivered, or leaves My claims — and a shelter treats a fix older than two minutes as stale (*Last seen…*), so a closed tab never looks live. Without a GPS fix the pin is driven only by the claim's status and labelled accordingly; no fake live tracking.
 
-![Route progress while carrying the pickup](docs/screenshots/route-on-the-way.jpg)
+![Your route sheet with real OSM street map, OSRM road route, stops and open-in-maps](docs/screenshots/route-sheet.jpg)
+
+![Route progress with an opt-in live GPS fix while carrying the pickup](docs/screenshots/route-on-the-way.jpg)
+
+![Volunteer's live GPS dot on the receiving shelter's Arrivals map](docs/screenshots/shelter-arrivals.jpg)
 
 **3. Cold-night urgency score, formula on screen.** Every request is ranked 0–100, and "why this rank?" expands to the exact arithmetic:
 
@@ -81,7 +85,7 @@ Tonight's low comes live from [Open-Meteo](https://open-meteo.com/) (no API key)
 
 ![Organiser overview with tonight's metrics, unmet requests, pipeline and live activity](docs/screenshots/organiser-overview.jpg)
 
-More screenshots: [choose a demo user](docs/screenshots/role-switch.jpg) · [claim sheet](docs/screenshots/claim-sheet.jpg) · [my claims with route preview](docs/screenshots/my-claims.jpg) · [shelter requests](docs/screenshots/shelter-requests.jpg) · [shelter arrivals](docs/screenshots/shelter-arrivals.jpg) · [keeper intake](docs/screenshots/keeper-intake.jpg) · [keeper stock](docs/screenshots/keeper-stock.jpg) · [organiser shelters](docs/screenshots/organiser-shelters.jpg) · [organiser volunteers](docs/screenshots/organiser-volunteers.jpg).
+More screenshots: [choose a demo user](docs/screenshots/role-switch.jpg) · [claim sheet](docs/screenshots/claim-sheet.jpg) · [my claims with real route preview](docs/screenshots/my-claims.jpg) · [shelter requests](docs/screenshots/shelter-requests.jpg) · [shelter arrivals](docs/screenshots/shelter-arrivals.jpg) · [keeper intake](docs/screenshots/keeper-intake.jpg) · [keeper stock](docs/screenshots/keeper-stock.jpg) · [organiser shelters](docs/screenshots/organiser-shelters.jpg) · [organiser volunteers](docs/screenshots/organiser-volunteers.jpg).
 
 ---
 
@@ -91,6 +95,7 @@ More screenshots: [choose a demo user](docs/screenshots/role-switch.jpg) · [cla
 ┌──────────────────────────── Browser (React 18 + Vite) ─────────────────────────────┐
 │  Volunteer pickups · Shelter requests/arrivals · Keeper intake · Organiser overview │
 │  Bottom sheets for claim/confirm · role pill to switch persona · 430 px column       │
+│  Leaflet + OSM tiles · OSRM geometry via /api/route · opt-in watchPosition GPS       │
 │  EventSource(/api/events) for live refresh   ·   self-hosted Inter                   │
 └───────────────────────────────────┬─────────────────────────────────────────────────┘
                                     │  same-origin HTTP + SSE
@@ -98,6 +103,7 @@ More screenshots: [choose a demo user](docs/screenshots/role-switch.jpg) · [cla
 │  AWS Lambda  (Node 22, arm64)  behind a Function URL with RESPONSE_STREAM           │
 │    /              serves the built React app                                        │
 │    /api/*         JSON API (server/src/http/router.ts)                              │
+│    /api/route     cached OSRM driving geometry (straight-line fallback)             │
 │    /api/events    SSE hello + watches the Events table, nudges boards on change     │
 └───────────────────────────────────┬─────────────────────────────────────────────────┘
                                     │  every mutation = ONE TransactWriteItems
@@ -109,6 +115,8 @@ More screenshots: [choose a demo user](docs/screenshots/role-switch.jpg) · [cla
         ▲
         │  EventBridge rule (every minute) ──► Lambda: release expired claim leases
 ```
+
+**Map stack, no API key:** Leaflet draws the map in the browser; raster tiles load directly from OpenStreetMap with visible attribution. Our `/api/route` endpoint calls the public OSRM demo server (or `OSRM_URL`), caches the geometry in the warm instance and falls back to a straight line tagged `straight-line` on timeout/error. On Lambda that is ordinary outbound HTTPS — no VPC or NAT needed. Live location uses the browser's own geolocation API (which requires `https://` or `localhost`) and writes a small fix onto the active claim row, plus an `Events` row (`LOCATION`) solely to wake the Lambda SSE watcher; location pings are filtered out of the activity feed.
 
 The same code runs three ways from one `Store` interface:
 
@@ -156,6 +164,7 @@ Open http://localhost:5173 and pick a persona (e.g. **Aarav Sharma**, volunteer)
 - Try the conflict yourself: open two tabs as two volunteers (different personas — each tab keeps its own `localStorage`), both open the **6 adult blankets for Kashmere Gate Shelter** card and the claim sheet, and hit **Claim 6 adult blankets** in both at nearly the same time. One gets the lease; the other's sheet flips to *the request moved while you were choosing* → **See next closest pickup** → *Just taken* with alternatives. Keep both tabs visible to watch the live updates.
 - Switch personas with the role pill in the top bar: **Dev Yadav** (Kashmere Gate Shelter) posts/edits requests and confirms arrivals; **Meera Nair** (NSS Hostel Room 114) counts drop-offs in Intake; **Nisha Rao** (organiser) watches the overview update live.
 - Weather comes from Open-Meteo; set `WEATHER=off` to use the 5 °C estimate (the UI labels which one is in use).
+- Maps load OpenStreetMap tiles in the browser and road geometry from OSRM through `/api/route`; set `ROUTING=off` to skip outbound OSRM calls and draw the labelled straight-line fallback. To try live location locally, open a volunteer's **My claims → route sheet → Share live location**, allow the browser prompt, then switch to the receiving shelter (e.g. Sister Anjali) and open **Arrivals**. Localhost is a secure context, so browser geolocation works.
 
 **Single-process production-style run** (server serves the built app too):
 
@@ -167,12 +176,12 @@ npm start                # http://localhost:8787 serves UI + API
 ### Tests
 
 ```bash
-npm test                 # 14 domain tests (server/src/tests/domain.test.ts)
-npm run smoke            # HTTP end-to-end checks against http://localhost:8787 (or set API_URL)
+npm test                 # 15 domain tests (server/src/tests/domain.test.ts)
+npm run smoke            # 29 HTTP end-to-end checks against http://localhost:8787 (or set API_URL)
 ```
 
-- `npm test` covers: 25-way claim race (1 winner, 24 useful conflicts with full-quantity alternatives), idempotent token, edit-vs-claim race, expiry + collect race, full happy path with authorization, mid-route cut → surplus → reroute/return, cancel, reopen, keeper stock, urgency ordering.
-- `npm run smoke` drives a running server over public HTTP only: race, conflict payload, double-tap idempotency, wrong-volunteer and wrong-shelter auth, post/cancel request, keeper stock, dashboard count, SSE hello. It mutates data, so reset the local demo afterwards.
+- `npm test` covers: 25-way claim race (1 winner, 24 useful conflicts with full-quantity alternatives), idempotent token, edit-vs-claim race, expiry + collect race, full happy path with authorization, mid-route cut → surplus → reroute/return, cancel, reopen, keeper stock, urgency ordering, and live-location authorization/privacy/clearing.
+- `npm run smoke` drives a running server over public HTTP only: race, conflict payload, double-tap idempotency, wrong-volunteer and wrong-shelter auth, route geometry and fallback, live-location privacy across roles and clearing on stop/deliver, post/cancel request, keeper stock, dashboard count, SSE hello. It mutates data, so reset the local demo afterwards.
 
 ### Run against DynamoDB Local (optional)
 
@@ -226,6 +235,8 @@ API_URL=https://<id>.lambda-url.ap-south-1.on.aws npx --prefix server tsx server
 | `AWS_REGION` | `ap-south-1` | DynamoDB | Region of the tables |
 | `DYNAMODB_ENDPOINT` | — | DynamoDB | Point the adapter at DynamoDB Local |
 | `WEATHER` | Open-Meteo | all | `off` disables live forecast (falls back to 5 °C estimate) |
+| `OSRM_URL` | `https://router.project-osrm.org` | `/api/route` | Base URL for the OSRM routing server (`/route/v1/driving/...` is appended) |
+| `ROUTING` | on | `/api/route` | `off` skips outbound OSRM calls and returns the labelled straight-line fallback |
 | `SWEEP_MS` | `15000` | `server.ts` | Expired-claim sweep interval |
 | `LEASE_MINUTES` | `45` | all | How long a claim holds stock before it expires |
 | `WEB_ROOT` / `SERVE_STATIC` | `app/dist` / on if built | `server.ts` | Serve the built web app from the API port |
@@ -240,11 +251,13 @@ All routes are JSON under `/api`. Auth is a demo stand-in: send `x-user-id: <per
 | `GET /api/health` | anyone | Mode (`local`/`dynamo`) and server time |
 | `GET /api/personas` | anyone | Seeded demo users for the login picker |
 | `GET /api/events` | anyone | SSE stream: `hello`, then `change` events |
-| `GET /api/bootstrap` | any persona | Points + stock, scored requests, claims, activity, dashboard |
+| `GET /api/bootstrap` | any persona | Points + stock, scored requests, claims, activity, dashboard; live-location fields are included only for the carrying volunteer and the receiving shelter, and never for finished pickups |
 | `GET /api/dashboard` | any persona | Impact metrics |
+| `GET /api/route` | any persona | `fromLat,fromLng,toLat,toLng` → `{route:{source:'osrm'\|'straight-line', distanceM, durationS, path}}`; cached per warm instance |
 | `POST /api/claims` | volunteer | `{pointId, sku, shelterId, requestId, qty, clientToken}` → `201 {claim, idempotent}` or `409` with `details` + `alternatives` |
 | `POST /api/claims/:id/collect` | owning volunteer | `CLAIMED → COLLECTED` |
-| `POST /api/claims/:id/deliver` | owning volunteer | `COLLECTED → DELIVERED` |
+| `POST /api/claims/:id/deliver` | owning volunteer | `COLLECTED → DELIVERED`; also clears any shared live location |
+| `POST /api/claims/:id/location` | carrying volunteer | `{lat, lng, accuracyM}` share a live fix on an active pickup, or `{sharing:false}` stop and clear it |
 | `POST /api/claims/:id/confirm` | receiving shelter | `DELIVERED → CONFIRMED` |
 | `POST /api/claims/:id/reroute` | owning volunteer | Move a surplus claim to `{shelterId, requestId}` |
 | `POST /api/claims/:id/return` | owning volunteer | Return a surplus claim to its point |
@@ -262,13 +275,15 @@ All routes are JSON under `/api`. Auth is a demo stand-in: send `x-user-id: <per
 ```
 app/                 React 18 + Vite 6 single-page app (no UI kit; hand-written CSS)
   public/fonts/      self-hosted Inter variable font
-  src/styles.css     light mobile-first design system (tokens, cards, sheets, tabs, steppers)
-  src/components/    VolunteerView, ShelterView, KeeperView, OrganiserView, RouteMap, shared ui
+  src/styles.css     light mobile-first design system (tokens, cards, sheets, tabs, map pins, steppers)
+  src/route.ts       road-route cache, Leaflet geometry maths, opt-in geolocation watcher
+  src/components/    VolunteerView, ShelterView, KeeperView, OrganiserView, RouteMap (Leaflet), ClaimRoute, shared ui
 server/
   src/domain/        claims.ts, requests.ts, stock.ts, dashboard.ts, urgency.ts, weather.ts
+  src/routing.ts     OSRM proxy with warm-instance cache and straight-line fallback
   src/store.ts       Store interface + LocalStore (DynamoDB-shaped transactions)
   src/store/dynamo.ts DynamoStore (TransactWriteItems)
-  src/service.ts     Read models, conflict alternatives, orchestration
+  src/service.ts     Read models, conflict alternatives, location privacy filter, orchestration
   src/http/router.ts Transport-neutral API router
   src/server.ts      Local Node HTTP server + SSE broadcast + sweeper
   src/lambda.ts      Lambda Function URL handler (API + SSE watcher + static web)
@@ -281,7 +296,7 @@ research/            desk research brief + spec review notes (written during the
 
 ## What's deliberately not built yet
 
-Kept out to make the must-haves solid first: real authentication (Cognito), photo intake, WhatsApp share links, real street-map tiles / turn-by-turn navigation and live volunteer GPS (the route map is a hand-drawn SVG preview driven by the claim's status, built from the seeded coordinates, with an Open in Google Maps link), Hindi/Bengali UI, and a Strands-agent dispatcher that suggests which shelter a surplus should go to. The data model already carries `lat`/`lng`/`createdAt` on requests and points, `languagePref` on users, and an `Events` table, so each is an additive change rather than a rewrite.
+Kept out to make the must-haves solid first: real authentication (Cognito), photo intake, WhatsApp share links, in-app turn-by-turn navigation (the route sheet opens directions in Google Maps), background location (sharing works only while the volunteer keeps the My claims tab open and stops when they leave it), offline map tiles or an AWS basemap such as Amazon Location Service (Leaflet + OpenStreetMap tiles + OSRM keep the demo keyless), Hindi/Bengali UI, and a Strands-agent dispatcher that suggests which shelter a surplus should go to. The data model already carries `lat`/`lng`/`createdAt` on requests and points, `languagePref` on users, and an `Events` table, so each is an additive change rather than a rewrite.
 
 ## AI tools used
 
@@ -292,3 +307,4 @@ See [docs/writeup.md](docs/writeup.md#ai-tools-used) for the full list and how e
 - Everything in this repository was written inside the Winter Hacks 2026 build window (Dec 17–20, 2026).
 - The seeded people, shelters and collection points are simulated demo data, not real organisations or donors.
 - Free tier / credits: on-demand DynamoDB tables and one 256 MB Lambda; no always-on resources. `cdk destroy` removes everything.
+- Map data © OpenStreetMap contributors, routing by the public OSRM demo server (cached; override with `OSRM_URL`), weather by Open-Meteo, directions link by Google Maps. Live location is real browser geolocation, opt-in per pickup, and shown only to the carrying volunteer and the receiving shelter.

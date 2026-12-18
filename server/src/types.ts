@@ -118,6 +118,12 @@ export interface ClaimRow extends Row {
   releasedAt?: number;
   releaseReason?: ReleaseReason;
   parentClaimId?: string;
+  // Live volunteer location: written only while sharing is on for an active pickup,
+  // cleared when sharing stops or the pickup is delivered.
+  volunteerLat?: number;
+  volunteerLng?: number;
+  locationAccuracyM?: number;
+  locationAt?: number;
 }
 
 export interface EventRow extends Row {

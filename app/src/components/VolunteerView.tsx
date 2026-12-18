@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { ClaimConflictError, client, newClientToken } from '../api';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ApiError, ClaimConflictError, client, newClientToken } from '../api';
 import {
   formatClock,
   formatCountdown,
@@ -11,7 +11,18 @@ import {
   round1,
   timeAgo,
 } from '../format';
+import {
+  formatRouteDistance,
+  nearestOnPath,
+  pathMetrics,
+  routeMinutes,
+  useLiveLocation,
+  useRoadRoute,
+  type GeoFix,
+  type GeoStatus,
+} from '../route';
 import type { Alternative, Bootstrap, ClaimDTO, ConflictInfo, Point, RequestDTO, StockRow } from '../types';
+import { ClaimRoutePreview, routeEta, routeForClaim, routeKind, type ClaimRouteInfo } from './ClaimRoute';
 import type { ViewProps } from './props';
 import { RouteMap } from './RouteMap';
 import { Badge, EmptyState, Icon, PilePic, Sheet, Stepper, Track } from './ui';
@@ -581,73 +592,45 @@ function claimBadge(c: ClaimDTO): { text: string; tone: 'hot' | 'green' | 'grey'
   return { text: 'Released', tone: 'grey' };
 }
 
-type ClaimRoute = {
-  from: { lat: number; lng: number; label: string };
-  to: { lat: number; lng: number; label: string };
-  distanceKm: number;
-  minutes: number;
-  pointName: string;
-  pointArea: string;
-  neededBy?: number;
-};
-
-function routeForClaim(c: ClaimDTO, data: Bootstrap): ClaimRoute | null {
-  const point = data.points.find((p) => p.pointId === c.pointId);
-  const req = data.requests.find((r) => r.shelterId === c.shelterId && r.requestId === c.requestId);
-  if (!point || !req) return null;
-  const distanceKm = round1(haversineKm(point.lat, point.lng, req.lat, req.lng));
-  return {
-    from: { lat: point.lat, lng: point.lng, label: point.name },
-    to: { lat: req.lat, lng: req.lng, label: c.shelterName },
-    distanceKm,
-    // Delhi traffic on a winter night: about 20 km/h door to door.
-    minutes: Math.max(2, Math.round((distanceKm / 20) * 60)),
-    pointName: point.name,
-    pointArea: point.area,
-    neededBy: req.neededBy,
-  };
-}
-
-function RoutePreview({ route, progress, onOpen }: { route: ClaimRoute; progress: number; onOpen: () => void }) {
-  return (
-    <button
-      type="button"
-      className="route-card"
-      onClick={onOpen}
-      aria-label={`View your route from ${route.from.label} to ${route.to.label}`}
-    >
-      <RouteMap from={route.from} to={route.to} progress={progress} />
-      <span className="route-foot">
-        <Icon name="nav" size={16} />
-        <span>
-          <b>{route.distanceKm} km</b> straight-line · about {formatMinutes(route.minutes)}
-        </span>
-        <Icon name="chevron" size={16} className="chev" />
-      </span>
-    </button>
-  );
-}
-
 function RouteSheet({
   claim,
-  route,
+  info,
+  userId,
   clock,
   busy,
+  tracking,
+  geoStatus,
+  fix,
+  onToggleTracking,
   onClose,
   onCollect,
   onDeliver,
 }: {
   claim: ClaimDTO;
-  route: ClaimRoute;
+  info: ClaimRouteInfo;
+  userId: string;
   clock: number;
   busy: string | null;
+  tracking: boolean;
+  geoStatus: GeoStatus;
+  fix: GeoFix | null;
+  onToggleTracking: () => void;
   onClose: () => void;
   onCollect: () => void;
   onDeliver: () => void;
 }) {
   const item = claim.itemLabel.toLowerCase();
-  const progress = claim.status === 'CLAIMED' ? 0 : claim.status === 'COLLECTED' ? 0.55 : 1;
-  const maps = `https://www.google.com/maps/dir/?api=1&origin=${route.from.lat},${route.from.lng}&destination=${route.to.lat},${route.to.lng}`;
+  const { route, loading } = useRoadRoute(userId, info.from, info.to);
+  const metrics = pathMetrics(route.path);
+  const canTrack = claim.status === 'CLAIMED' || claim.status === 'COLLECTED';
+  const statusProgress = claim.status === 'CLAIMED' ? 0 : claim.status === 'COLLECTED' ? 0.5 : 1;
+  const showFix = tracking && canTrack ? fix : null;
+  const near = showFix && route.path.length > 1 ? nearestOnPath(route.path, showFix.lat, showFix.lng, metrics) : null;
+  const remainingM = near ? Math.max(0, metrics.total - near.alongM) : 0;
+  const remainingMin = routeMinutes(route.durationS * (metrics.total > 0 ? remainingM / metrics.total : 0));
+  const kmToShelter = showFix ? round1(haversineKm(showFix.lat, showFix.lng, info.to.lat, info.to.lng)) : null;
+  const maps = `https://www.google.com/maps/dir/?api=1&origin=${info.from.lat},${info.from.lng}&destination=${info.to.lat},${info.to.lng}`;
+  const kind = routeKind(route, loading);
   const statusCopy =
     claim.status === 'CLAIMED'
       ? `Collect the ${plural(claim.qty, item)} first; the route starts at the pickup point.`
@@ -656,13 +639,21 @@ function RouteSheet({
         : `Delivered. Waiting for ${claim.shelterName} to confirm receipt.`;
 
   return (
-    <Sheet open onClose={onClose} title="Your route" subtitle={`${route.from.label} → ${route.to.label}`}>
+    <Sheet open onClose={onClose} title="Your route" subtitle={`${info.from.label} → ${info.to.label}`}>
       <div className="route-frame">
-        <RouteMap from={route.from} to={route.to} progress={progress} height={240} />
+        <RouteMap
+          from={info.from}
+          to={info.to}
+          route={route}
+          progress={statusProgress}
+          fix={showFix}
+          height={236}
+          interactive
+        />
       </div>
       <div className="row between mt-12">
-        <Badge tone="green" icon="nav">
-          Route preview
+        <Badge tone={route.source === 'osrm' && !loading ? 'green' : 'grey'} icon="nav">
+          {route.source === 'osrm' && !loading ? 'Road route' : loading ? 'Route preview' : 'Straight-line preview'}
         </Badge>
         <span className="by">
           <Icon name="clock" size={16} />
@@ -675,7 +666,7 @@ function RouteSheet({
       </div>
       <p className="lead mt-8">
         <b>
-          {route.distanceKm} km straight-line, about {formatMinutes(route.minutes)}.
+          {formatRouteDistance(route.distanceM)} {kind}, {routeEta(route)}.
         </b>{' '}
         {statusCopy}
       </p>
@@ -686,7 +677,7 @@ function RouteSheet({
             <b>Pick up {plural(claim.qty, item)}</b>
             <br />
             <small>
-              {route.pointName} · {route.pointArea}
+              {info.pointName} · {info.pointArea}
             </small>
           </span>
         </div>
@@ -697,7 +688,7 @@ function RouteSheet({
             <br />
             <small>
               {claim.shelterName}
-              {route.neededBy ? ` · ${formatNeededBy(route.neededBy, clock)}` : ''}
+              {info.neededBy ? ` · ${formatNeededBy(info.neededBy, clock)}` : ''}
             </small>
           </span>
         </div>
@@ -713,13 +704,65 @@ function RouteSheet({
       ) : (
         <p className="foot">Waiting for {claim.shelterName} to confirm receipt. Nothing else to do.</p>
       )}
+
+      {canTrack ? (
+        tracking ? (
+          <div className="live-box">
+            <div className="row between">
+              <span className={`live-state${geoStatus === 'live' && fix ? '' : ' waiting'}`}>
+                <i className="live-dot" />
+                {geoStatus === 'live' && fix ? 'Live location on' : geoStatus === 'requesting' ? 'Getting your location…' : 'Live location'}
+              </span>
+              <button type="button" className="link-btn" onClick={onToggleTracking}>
+                Stop sharing
+              </button>
+            </div>
+            {fix ? (
+              <>
+                <p className="live-copy">
+                  <b>{kmToShelter} km from {claim.shelterName}</b>
+                  {remainingM > 0 ? `, about ${formatMinutes(remainingMin)} left on the route` : ''}
+                  {fix.accuracyM > 0 ? ` · GPS ±${Math.round(fix.accuracyM)} m` : ''}.
+                </p>
+                <p className="fine">
+                  {claim.shelterName} sees this dot move on their Arrivals map while you keep sharing. It stops when you tap Stop
+                  sharing, mark delivered, or leave My claims.
+                </p>
+              </>
+            ) : geoStatus === 'denied' ? (
+              <p className="warn-text">
+                Location permission is blocked for this site. Allow location in your browser, then tap Stop sharing and start again.
+              </p>
+            ) : geoStatus === 'unavailable' ? (
+              <p className="warn-text">
+                No GPS fix came back — this device or browser may not have location. The map still shows your route; try again near a
+                window.
+              </p>
+            ) : (
+              <p className="fine">Waiting for your browser to share a GPS fix. If you just allowed location, this takes a few seconds.</p>
+            )}
+          </div>
+        ) : (
+          <>
+            <button type="button" className="btn outline" onClick={onToggleTracking}>
+              <Icon name="locate" size={17} />
+              Share live location
+            </button>
+            <p className="fine">
+              Uses this browser's GPS while the pickup is active. Only {claim.shelterName} can see it, and it stops when you turn sharing
+              off, mark delivered or leave My claims.
+            </p>
+          </>
+        )
+      ) : null}
+
       <a className="btn outline" href={maps} target="_blank" rel="noreferrer">
         <Icon name="nav" size={16} />
         Open in Google Maps
       </a>
       <p className="foot">
-        Straight-line distance from the seeded coordinates. Blanket Run does not share live GPS; the shelter sees the pickup when you
-        mark it delivered.
+        Road route from OSRM on OpenStreetMap streets, using the pickup and shelter coordinates. Google Maps opens turn-by-turn
+        directions. Live location is only sent while you keep sharing on.
       </p>
     </Sheet>
   );
@@ -734,7 +777,76 @@ function MyClaims({ data, userId, clock, refresh, notify, goTab }: ViewProps) {
   const [busy, setBusy] = useState<string | null>(null);
   const [routeId, setRouteId] = useState<string | null>(null);
   const routeClaim = active.find((c) => c.claimId === routeId) ?? null;
-  const route = routeClaim ? routeForClaim(routeClaim, data) : null;
+  const routeInfo = routeClaim ? routeForClaim(routeClaim, data) : null;
+
+  // Live location: opt-in per active pickup. The watcher lives here (not in the sheet) so
+  // sharing keeps going when the sheet is closed, and stops the moment the claim ends.
+  const [trackingId, setTrackingId] = useState<string | null>(null);
+  const trackingClaim =
+    active.find((c) => c.claimId === trackingId && (c.status === 'CLAIMED' || c.status === 'COLLECTED')) ?? null;
+  const trackingClaimId = trackingClaim?.claimId ?? null;
+  const geo = useLiveLocation(trackingClaimId !== null);
+  const lastSentRef = useRef<{ claimId: string; at: number; lat: number; lng: number } | null>(null);
+  const shareWarnedRef = useRef<string | null>(null);
+  const trackingRef = useRef<string | null>(null);
+  trackingRef.current = trackingClaimId;
+
+  useEffect(() => {
+    if (trackingId && trackingClaimId !== trackingId) {
+      setTrackingId(null);
+      lastSentRef.current = null;
+      shareWarnedRef.current = null;
+    }
+  }, [trackingId, trackingClaimId]);
+
+  // Send a fix on the first reading, then at most every ~7 s or when the volunteer has
+  // moved ~35 m. That keeps DynamoDB writes and SSE wakeups light while still feeling live.
+  useEffect(() => {
+    if (!trackingClaimId || !geo.fix || geo.status !== 'live') return;
+    const now = Date.now();
+    const prev = lastSentRef.current;
+    const movedM =
+      prev && prev.claimId === trackingClaimId
+        ? haversineKm(prev.lat, prev.lng, geo.fix.lat, geo.fix.lng) * 1000
+        : Infinity;
+    if (prev && prev.claimId === trackingClaimId && now - prev.at < 7000 && movedM < 35) return;
+    const fix = geo.fix;
+    lastSentRef.current = { claimId: trackingClaimId, at: now, lat: fix.lat, lng: fix.lng };
+    client
+      .shareLocation(userId, trackingClaimId, { lat: fix.lat, lng: fix.lng, accuracyM: fix.accuracyM })
+      .catch((err) => {
+        if (err instanceof ApiError && (err.status === 409 || err.status === 403)) {
+          setTrackingId((cur) => (cur === trackingClaimId ? null : cur));
+          notify(err.message, 'warn');
+        } else if (shareWarnedRef.current !== trackingClaimId) {
+          shareWarnedRef.current = trackingClaimId;
+          notify('Could not update your live location. Will keep trying while you share.', 'warn');
+        }
+      });
+  }, [trackingClaimId, geo.fix, geo.status, userId, notify]);
+
+  // Leaving My claims (tab switch, role switch, closing the app) stops sharing.
+  useEffect(
+    () => () => {
+      const id = trackingRef.current;
+      if (id) void client.stopLocation(userId, id).catch(() => {});
+    },
+    [userId],
+  );
+
+  function toggleTracking(claimId: string) {
+    if (trackingClaimId === claimId) {
+      lastSentRef.current = null;
+      shareWarnedRef.current = null;
+      setTrackingId(null);
+      void client.stopLocation(userId, claimId).catch(() => {});
+      return;
+    }
+    if (trackingClaimId) void client.stopLocation(userId, trackingClaimId).catch(() => {});
+    lastSentRef.current = null;
+    shareWarnedRef.current = null;
+    setTrackingId(claimId);
+  }
 
   async function act(key: string, fn: () => Promise<unknown>, success: string) {
     setBusy(key);
@@ -780,6 +892,7 @@ function MyClaims({ data, userId, clock, refresh, notify, goTab }: ViewProps) {
             const targetReq = data.requests.find((r) => r.shelterId === c.shelterId && r.requestId === c.requestId);
             const leaseSoon = c.status === 'CLAIMED' && c.expiresAt - clock < 5 * 60_000;
             const claimRoute = routeForClaim(c, data);
+            const liveFix = trackingClaimId === c.claimId ? geo.fix : null;
 
             if (c.status === 'CLAIMED') {
               return (
@@ -809,7 +922,14 @@ function MyClaims({ data, userId, clock, refresh, notify, goTab }: ViewProps) {
                     </span>
                   </div>
                   {claimRoute ? (
-                    <RoutePreview route={claimRoute} progress={0} onOpen={() => setRouteId(c.claimId)} />
+                    <ClaimRoutePreview
+                      info={claimRoute}
+                      userId={userId}
+                      progress={0}
+                      fix={liveFix}
+                      liveLabel={liveFix ? 'live' : undefined}
+                      onClick={() => setRouteId(c.claimId)}
+                    />
                   ) : null}
                   <p className="foot">
                     If you do not collect before {formatClock(c.expiresAt)}, this pickup releases itself back to the board for another
@@ -859,7 +979,14 @@ function MyClaims({ data, userId, clock, refresh, notify, goTab }: ViewProps) {
                     </span>
                   </div>
                   {claimRoute ? (
-                    <RoutePreview route={claimRoute} progress={0.55} onOpen={() => setRouteId(c.claimId)} />
+                    <ClaimRoutePreview
+                      info={claimRoute}
+                      userId={userId}
+                      progress={0.5}
+                      fix={liveFix}
+                      liveLabel={liveFix ? 'live' : undefined}
+                      onClick={() => setRouteId(c.claimId)}
+                    />
                   ) : null}
                   <button
                     type="button"
@@ -892,7 +1019,7 @@ function MyClaims({ data, userId, clock, refresh, notify, goTab }: ViewProps) {
                   <span>Waiting for {c.shelterName} to confirm receipt. Nothing else to do.</span>
                 </div>
                 {claimRoute ? (
-                  <RoutePreview route={claimRoute} progress={1} onOpen={() => setRouteId(c.claimId)} />
+                  <ClaimRoutePreview info={claimRoute} userId={userId} progress={1} onClick={() => setRouteId(c.claimId)} />
                 ) : null}
               </article>
             );
@@ -900,12 +1027,17 @@ function MyClaims({ data, userId, clock, refresh, notify, goTab }: ViewProps) {
         </div>
       )}
 
-      {routeClaim && route ? (
+      {routeClaim && routeInfo ? (
         <RouteSheet
           claim={routeClaim}
-          route={route}
+          info={routeInfo}
+          userId={userId}
           clock={clock}
           busy={busy}
+          tracking={trackingClaimId === routeClaim.claimId}
+          geoStatus={geo.status}
+          fix={geo.fix}
+          onToggleTracking={() => toggleTracking(routeClaim.claimId)}
           onClose={() => setRouteId(null)}
           onCollect={() =>
             act(
