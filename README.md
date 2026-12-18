@@ -2,7 +2,7 @@
 
 **Warmth shouldn't wait.** Blanket Run turns donated blankets and jackets sitting in hostel rooms and community halls into confirmed shelter deliveries on cold nights — with **conflict-safe claiming**, a **live urgency-ranked board**, and an **impact dashboard that only counts what a shelter actually received**.
 
-Built for **WeMakeDevs × AWS Winter Hacks 2026** (Dec 17–20, 2026) by team **Jae**.
+Built for **WeMakeDevs × AWS Winter Hacks 2026** (Dec 17–20, 2026) by team **hacking2thegate**.
 
 ![Volunteer open pickups board, phone-width layout](docs/screenshots/pickups-board.jpg)
 
