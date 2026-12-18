@@ -142,7 +142,7 @@ export class BlanketService {
 
   async personas(): Promise<UserRow[]> {
     const users = (await this.ctx.store.all('Users')) as UserRow[];
-    const order: Record<string, number> = { volunteer: 0, shelter: 1, keeper: 2 };
+    const order: Record<string, number> = { volunteer: 0, shelter: 1, keeper: 2, organiser: 3 };
     return users.sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9) || a.name.localeCompare(b.name));
   }
 

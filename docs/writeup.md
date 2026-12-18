@@ -14,23 +14,25 @@ The result is duplicated effort, wasted trips on the coldest nights, and no hone
 
 ## What it does
 
-Blanket Run is a shared live board for one night's blanket run, with four roles and one source of truth:
+Blanket Run is a shared live board for one night's blanket run, with one source of truth for every role:
 
-- **Volunteers** see every open shelter request ranked by a transparent **cold-night urgency score** (weather, unmet gap, waiting time, shelter-flagged urgency), pick a donation point, and **claim** an exact quantity for 45 minutes. If two volunteers tap Claim at the same instant, exactly one wins; the other gets a **conflict sheet** that says who holds it, what's left, and the best alternative pickups ranked by urgency and distance.
-- **Shelter coordinators** post what tonight needs, edit quantity or urgency as the night changes, cancel, and **confirm receipt**. If a shelter cuts a request while a volunteer is already carrying the blankets, the carrier instantly sees a **surplus card**: attach the extra to another shelter with one tap, or return it to the point.
-- **Point keepers** see free vs. reserved stock at their point and log donor drop-offs.
-- **Everyone** sees the **impact dashboard**: units delivered tonight (confirmed by shelters), unmet need, median claim → delivered time, the live pipeline, and a stream of recent activity.
+- **Volunteers** (Pickups · My claims · Stock) see every open shelter request ranked by a transparent **cold-night urgency score** (weather, unmet gap, waiting time, shelter-flagged urgency), pick a donation point in a claim bottom sheet, and **claim** an exact quantity for 45 minutes. If two volunteers tap Claim at the same instant, exactly one wins; the other's sheet flips to *"the request moved while you were choosing"* and **See next closest pickup** opens a **conflict screen** (*Just taken*) that names who took it and shows the best alternative pickups ranked by usable quantity, urgency and distance. Each active pickup in **My claims** carries a **route map** from the collection point to the shelter: a preview with distance and estimated ride time, plus a **Your route** sheet listing both stops, the lease/pickup status, a status-driven progress pin (at the point → on the way → arrived), the next action and an **Open in Google Maps** link.
+- **Shelter coordinators** (Requests · Arrivals · History) post what tonight needs, edit quantity or urgency as the night changes, cancel, and **confirm receipt** in Arrivals. If a shelter cuts a request while a volunteer is already carrying the blankets, the carrier instantly sees a **surplus card**: attach the extra to another shelter with one tap, or return it to the point.
+- **Point keepers** (Intake · Handovers · Stock) count donor drop-offs on steppers in Intake, see reserved pickups in Handovers, and see free vs. reserved stock in Stock.
+- **Organisers** (Overview · Shelters · Volunteers) get read-only **impact dashboards** for the whole night: units delivered tonight (confirmed by shelters), median claim → delivered time, unmet requests with urgency scores, the Claimed → Collected → Delivered → Confirmed pipeline, a live activity feed, shelter-by-shelter need, and per-volunteer delivery counts.
+- **Everyone** sees the same live state: the top bar carries a live dot, changes stream in over SSE, and the role pill switches between the 10 seeded demo personas without a reload.
 
 Every open tab updates live. Every state change is one DynamoDB transaction, so stock, the request's remaining need, the claim, and the audit event can never disagree.
 
 ## How we built it
 
-- **Frontend**: React 18 + Vite 6, hand-written CSS (no UI kit), mobile-first, dark winter-night palette. Persona picker stands in for auth in the demo. `EventSource` listens for `change` events; a 30-second poll is the safety net.
+- **Frontend**: React 18 + Vite 6, hand-written CSS (no UI kit), light mobile-first UI in a 430 px column with a fixed bottom tab bar per role, sticky top bar, bottom sheets for claim/confirm actions, and a self-hosted Inter variable font. Persona picker + **Switch demo user** sheet stand in for auth in the demo. `EventSource` listens for `change` events; a 30-second poll is the safety net.
+- **Design process**: the first pass was a functional dark board; we rebuilt the interface around our own light mobile mockups (white cards, green accents, warm orange only for urgency/conflicts, stat tiles, steppers, pipeline and activity feed). The mockups also sketched photo intake and a live route map. We built the route map as a hand-drawn SVG in the same illustration style: the real seeded point/shelter coordinates are projected into the frame, distance comes from haversine, and the progress pin follows the claim status, with an explicit note that the demo does not share live GPS (and an Open in Google Maps link for real directions). Photo intake implies an upload backend, so Intake uses count steppers instead of a fake upload.
 - **Backend**: TypeScript on Node, no web framework. A transport-neutral router (`server/src/http/router.ts`) is served by two thin adapters: a Node `http` server for local dev and an AWS Lambda handler (`server/src/lambda.ts`) for deployment.
 - **Store abstraction** (`server/src/store.ts`): the domain layer writes `TxOp`s (conditional put / update / delete). `LocalStore` executes them in-process with DynamoDB's pre-state condition semantics for zero-setup demos and fast tests. `DynamoStore` compiles each `TxOp` into an item of one `TransactWriteItems` request.
 - **Concurrency**: claim, collect, deliver, confirm, release, expiry, reroute, return, request edit/cancel and stock logging are all single transactions with per-item conditions (e.g. `status = OPEN AND remaining >= qty`, `available >= qty`, `attribute_exists(claimId)`/`attribute_not_exists(claimId)`). Claim IDs are deterministic (`clm_` + first 24 hex of `sha256(clientToken)`) so retries and double-taps collapse into one claim; the same token is sent as DynamoDB's `ClientRequestToken`.
-- **Urgency score**: `40 × cold + 25 × gap + 20 × wait + 15 × urgent`, each term a 0–1 clamp. The UI shows "Why this score?" with the live forecast low, hours waited, and each term's points.
-- **Weather**: Open-Meteo (no API key), one-hour cache per ~1 km cell, labelled 5 °C estimate fallback when offline.
+- **Urgency score**: `40 × cold + 25 × gap + 20 × wait + 15 × urgent`, each term a 0–1 clamp. Each pickup card's "why this rank?" expands to the live forecast low, hours waited, and each term's points.
+- **Weather**: Open-Meteo (no API key), one-hour cache per ~1 km cell, labelled 5 °C estimate fallback when offline, shown as a "Forecast low / Estimated low" chip above the board.
 - **Delivery reconciliation**: editing or cancelling a request releases, shrinks or converts held claims to surplus **inside the same transaction** as the request change. Events/SSE are for notification only — correctness never depends on them.
 
 ## Where AWS fits
@@ -81,7 +83,7 @@ From the plan's should-haves and stretch goals, deliberately left out to make th
 - Real authentication (Cognito) — demo currently uses an `x-user-id` persona picker.
 - Photo intake for donor drop-offs and delivery proof (S3 presigned uploads).
 - WhatsApp share links for shelter requests and pickup details.
-- Amazon Location / map view of points and shelters.
+- Real street-map tiles / turn-by-turn navigation and live volunteer GPS (v1 ships a self-contained SVG route map from seeded coordinates, status-driven progress and a Google Maps deep link; Amazon Location Service would replace the SVG renderer and add live positions).
 - Hindi and Bengali UI (`languagePref` already stored on users).
 - A Strands-agent dispatcher that suggests where a surplus should go next.
 - DynamoDB Streams → AppSync for multi-region or fan-out beyond SSE.

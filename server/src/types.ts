@@ -1,4 +1,4 @@
-export type Role = 'volunteer' | 'keeper' | 'shelter';
+export type Role = 'volunteer' | 'keeper' | 'shelter' | 'organiser';
 
 export type Category = 'BLANKET' | 'JACKET' | 'CAP' | 'SOCKS';
 export type Size = 'adult' | 'child' | 'free';

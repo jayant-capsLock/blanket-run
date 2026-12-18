@@ -3,22 +3,40 @@ import { ClaimConflictError, client, newClientToken } from '../api';
 import {
   formatClock,
   formatCountdown,
+  formatMinutes,
   formatNeededBy,
   haversineKm,
+  itemOption,
   plural,
   round1,
   timeAgo,
 } from '../format';
-import type { Alternative, ClaimDTO, ConflictInfo, Point, RequestDTO, StockRow } from '../types';
+import type { Alternative, Bootstrap, ClaimDTO, ConflictInfo, Point, RequestDTO, StockRow } from '../types';
 import type { ViewProps } from './props';
-import { EmptyState, Icon, NeedBar, Pill, ScoreRing, Sheet } from './ui';
+import { RouteMap } from './RouteMap';
+import { Badge, EmptyState, Icon, PilePic, Sheet, Stepper, Track } from './ui';
 
-export function VolunteerView({ data, userId, clock, refresh, notify, goTab, tab }: ViewProps & { tab: string }) {
-  if (tab === 'pickups') return <MyPickups data={data} userId={userId} clock={clock} refresh={refresh} notify={notify} goTab={goTab} />;
-  return <TonightBoard data={data} userId={userId} clock={clock} refresh={refresh} notify={notify} goTab={goTab} />;
+export function VolunteerView(props: ViewProps & { tab: string }) {
+  const { tab } = props;
+  if (tab === 'claims') return <MyClaims {...props} />;
+  if (tab === 'stock') return <VolunteerStock {...props} />;
+  return <OpenPickups {...props} />;
 }
 
-/* ----------------------------- Tonight board ----------------------------- */
+function waitedLabel(hours: number): string {
+  if (hours < 1) return `${Math.max(1, Math.round(hours * 60))}m`;
+  return `${Math.round(hours)}h`;
+}
+
+type ClaimInput = {
+  shelterId: string;
+  requestId: string;
+  pointId: string;
+  sku: string;
+  qty: number;
+  itemLabel: string;
+  pointName: string;
+};
 
 function pickupOptions(req: RequestDTO, points: Point[]) {
   const options: { point: Point; stock: StockRow; distanceKm: number }[] = [];
@@ -32,26 +50,25 @@ function pickupOptions(req: RequestDTO, points: Point[]) {
   return options.sort((a, b) => a.distanceKm - b.distanceKm);
 }
 
-function TonightBoard({ data, userId, clock, refresh, notify, goTab }: ViewProps) {
-  const [openId, setOpenId] = useState<string | null>(null);
-  const [selectedPoint, setSelectedPoint] = useState<Record<string, string>>({});
-  const [qtyByReq, setQtyByReq] = useState<Record<string, number>>({});
+/* ----------------------------- Open pickups ------------------------------ */
+
+type ConflictState = { info: ConflictInfo; itemLabel: string; shelterId: string };
+
+function OpenPickups({ data, userId, clock, refresh, notify, goTab }: ViewProps) {
+  const [sheetReqId, setSheetReqId] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [conflict, setConflict] = useState<{ info: ConflictInfo; itemLabel: string } | null>(null);
+  const [conflict, setConflict] = useState<ConflictState | null>(null);
 
   const open = data.requests.filter((r) => r.status === 'OPEN' && r.remaining > 0);
   const inMotion = data.requests.filter((r) => r.status === 'OPEN' && r.remaining === 0);
-  const pointsById = useMemo(() => new Map(data.points.map((p) => [p.pointId, p])), [data.points]);
+  // Keep the claim sheet mounted while live updates arrive: if someone else takes the
+  // bundle in the meantime, pressing Claim must surface the conflict, not silently close.
+  const sheetRequest = data.requests.find((r) => r.requestId === sheetReqId) ?? null;
+  const weatherRef = open[0] ?? data.requests[0];
+  const lowC = weatherRef?.parts.forecastLowC ?? 5;
+  const lowEst = weatherRef?.parts.weatherSource === 'estimate';
 
-  async function doClaim(input: {
-    shelterId: string;
-    requestId: string;
-    pointId: string;
-    sku: string;
-    qty: number;
-    itemLabel: string;
-    pointName: string;
-  }) {
+  async function doClaim(input: ClaimInput) {
     const key = `${input.requestId}|${input.pointId}`;
     setBusy(key);
     try {
@@ -64,15 +81,17 @@ function TonightBoard({ data, userId, clock, refresh, notify, goTab }: ViewProps
         clientToken: newClientToken(),
       });
       setConflict(null);
+      setSheetReqId(null);
       notify(
         `Claimed ${plural(res.claim.qtyForRequest, input.itemLabel.toLowerCase())} from ${input.pointName}. Collect before ${formatClock(res.claim.expiresAt)}.`,
         'good',
       );
       await refresh();
-      goTab('pickups');
+      goTab('claims');
     } catch (err) {
       if (err instanceof ClaimConflictError) {
-        setConflict({ info: err.info, itemLabel: input.itemLabel });
+        setSheetReqId(null);
+        setConflict({ info: err.info, itemLabel: input.itemLabel, shelterId: input.shelterId });
         await refresh();
       } else {
         notify(err instanceof Error ? err.message : 'Could not claim this pickup', 'bad');
@@ -82,8 +101,352 @@ function TonightBoard({ data, userId, clock, refresh, notify, goTab }: ViewProps
     }
   }
 
-  async function claimAlternative(alt: Alternative) {
-    await doClaim({
+  if (conflict) {
+    return <ConflictView conflict={conflict} data={data} clock={clock} busy={busy} onBack={() => setConflict(null)} onClaim={doClaim} />;
+  }
+
+  return (
+    <div>
+      <h1>Open pickups</h1>
+      <p className="sub">
+        Ranked by tonight’s cold and how long each shelter has waited.
+        <br />
+        <span className="chip cold">
+          <Icon name="cold" size={14} />
+          {lowEst ? `Estimated low ${Math.round(lowC)}°C` : `Forecast low ${Math.round(lowC)}°C`}
+        </span>
+      </p>
+
+      {open.length === 0 && inMotion.length === 0 ? (
+        <div className="mt-16">
+          <EmptyState
+            icon="check"
+            title="Every request is covered for now"
+            hint="New shelter needs will appear here the moment they are posted."
+          />
+        </div>
+      ) : (
+        <div className="stack">
+          {open.map((r, i) => {
+            const nearest = pickupOptions(r, data.points)[0];
+            const isUrgent = r.urgency === 'urgent';
+            const badge = i === 0 ? 'Most urgent' : isUrgent ? 'Urgent' : 'Normal';
+            const tone = i === 0 || isUrgent ? 'hot' : 'grey';
+            const covered = r.delivered + r.committed;
+            return (
+              <article key={r.requestId} className={`card${i === 0 ? ' feature' : ''}`}>
+                <PilePic seed={r.requestId} tag={nearest ? nearest.point.name : r.shelterName} />
+                <div className="row between mt-12">
+                  <Badge tone={tone}>{badge}</Badge>
+                  <span className="by">
+                    <Icon name="clock" size={16} />
+                    {formatNeededBy(r.neededBy, clock)}
+                  </span>
+                </div>
+                <h3>
+                  {plural(r.remaining, r.itemLabel.toLowerCase())} for {r.shelterName}
+                </h3>
+                <div className="meta">
+                  <Icon name="pin" size={16} />
+                  {nearest ? (
+                    <span>
+                      <b>{nearest.point.name}</b> · {nearest.distanceKm} km to shelter
+                    </span>
+                  ) : (
+                    <span>No collection point has free stock right now</span>
+                  )}
+                </div>
+                <div className="meta">
+                  <Icon name="box" size={16} />
+                  <span>
+                    Shelter still needs {r.remaining} of {r.qtyNeeded}
+                    {covered > 0 ? ` · ${r.delivered} delivered, ${r.committed} on the way` : ''}
+                  </span>
+                </div>
+
+                <details className="why">
+                  <summary>
+                    Urgency score {r.score}/100 · why this rank?
+                  </summary>
+                  <div className="why-body">
+                    <div className="why-parts">
+                      <span>
+                        <b>Cold</b> {r.parts.cold}/40 <span className="muted">({r.parts.forecastLowC}°C low)</span>
+                      </span>
+                      <span>
+                        <b>Unmet gap</b> {r.parts.gap}/25
+                      </span>
+                      <span>
+                        <b>Waiting</b> {r.parts.wait}/20 <span className="muted">({waitedLabel(r.parts.hoursWaiting)})</span>
+                      </span>
+                      <span>
+                        <b>Urgent flag</b> {r.parts.urgent}/15
+                      </span>
+                    </div>
+                    <p className="mt-8">
+                      Score = 40% tonight’s low + 25% unmet need + 20% hours waiting + 15% urgent flag. Higher scores sit higher on
+                      this board.
+                    </p>
+                  </div>
+                </details>
+
+                <button type="button" className="btn primary" disabled={busy !== null} onClick={() => setSheetReqId(r.requestId)}>
+                  {nearest ? 'Claim pickup' : 'Check pickup options'}
+                </button>
+              </article>
+            );
+          })}
+
+          {inMotion.map((r) => (
+            <CoveredCard key={r.requestId} request={r} data={data} clock={clock} />
+          ))}
+        </div>
+      )}
+
+      {open.length > 0 ? (
+        <p className="foot">
+          Ranking is live: 40% tonight’s low + 25% unmet need + 20% hours waiting + 15% urgent flag. Tap a card’s score to see how it
+          was calculated.
+        </p>
+      ) : null}
+
+      {sheetRequest ? (
+        <ClaimSheet
+          key={sheetRequest.requestId}
+          request={sheetRequest}
+          points={data.points}
+          busy={busy}
+          onClose={() => setSheetReqId(null)}
+          onClaim={doClaim}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function CoveredCard({ request: r, data, clock }: { request: RequestDTO; data: ViewProps['data']; clock: number }) {
+  const holders = data.claims.filter(
+    (c) =>
+      c.requestId === r.requestId &&
+      c.shelterId === r.shelterId &&
+      (c.status === 'CLAIMED' || c.status === 'COLLECTED' || c.status === 'DELIVERED'),
+  );
+  const names = [...new Set(holders.map((h) => h.volunteerName.split(' ')[0] ?? h.volunteerName))];
+  const when = holders[0] ? timeAgo(holders[0].createdAt, clock) : '';
+  const claimedLine =
+    names.length === 0
+      ? 'Covered by volunteers'
+      : names.length === 1
+        ? `${names[0]} claimed this`
+        : `${names.slice(0, 2).join(' and ')} claimed this`;
+  return (
+    <article className="card done">
+      <PilePic seed={r.requestId} tag={r.shelterName} />
+      <div className="row between mt-12">
+        <Badge tone="grey">Claimed</Badge>
+        <span className="by">
+          <Icon name="clock" size={16} />
+          {r.committed} on the way
+        </span>
+      </div>
+      <h3>
+        {plural(r.committed || r.qtyNeeded, r.itemLabel.toLowerCase())} for {r.shelterName}
+      </h3>
+      <div className="meta">
+        <Icon name="check" size={16} />
+        <span>
+          {claimedLine}
+          {when ? `, ${when}` : ''}
+          {r.delivered > 0 ? ` · ${r.delivered} already delivered` : ''}
+        </span>
+      </div>
+    </article>
+  );
+}
+
+/* ------------------------------ Claim sheet ------------------------------- */
+
+function ClaimSheet({
+  request: r,
+  points,
+  busy,
+  onClose,
+  onClaim,
+}: {
+  request: RequestDTO;
+  points: Point[];
+  busy: string | null;
+  onClose: () => void;
+  onClaim: (input: ClaimInput) => void;
+}) {
+  const options = useMemo(() => pickupOptions(r, points), [r, points]);
+  const [pointId, setPointId] = useState(options[0]?.point.pointId ?? '');
+  const chosen = options.find((o) => o.point.pointId === pointId) ?? options[0];
+  const maxQty = chosen ? Math.min(chosen.stock.available, Math.max(0, r.remaining)) : 0;
+  const [qty, setQty] = useState(maxQty || 1);
+  const safeQty = Math.max(1, Math.min(qty, maxQty || 1));
+  const key = chosen ? `${r.requestId}|${chosen.point.pointId}` : '';
+  const item = r.itemLabel.toLowerCase();
+  // Live updates can move the request while this sheet is open. Keep it open and be honest
+  // about what changed; the probe below returns the server's conflict + next closest pickup.
+  const covered = r.status !== 'OPEN' || r.remaining <= 0;
+  const subtitle = covered
+    ? `${r.shelterName} · the request moved while you were choosing`
+    : `${plural(r.remaining, item)} still needed for ${r.shelterName}`;
+
+  return (
+    <Sheet open onClose={onClose} title="Claim pickup" subtitle={subtitle}>
+      {r.note ? <p className="note-box">{`“${r.note}”`}</p> : null}
+
+      {covered ? (
+        <>
+          <div className="note-box mt-12" role="status">
+            <strong>
+              {r.status === 'CANCELLED'
+                ? 'The shelter cancelled this request.'
+                : `${r.shelterName} was just covered by another volunteer.`}
+            </strong>{' '}
+            Nothing was held for you — check the next closest pickup before the board moves again.
+          </div>
+          {chosen ? (
+            <button
+              type="button"
+              className="btn primary"
+              disabled={busy !== null}
+              onClick={() =>
+                onClaim({
+                  shelterId: r.shelterId,
+                  requestId: r.requestId,
+                  pointId: chosen.point.pointId,
+                  sku: r.sku,
+                  qty: Math.max(1, qty),
+                  itemLabel: r.itemLabel,
+                  pointName: chosen.point.name,
+                })
+              }
+            >
+              {busy !== null ? 'Checking…' : 'See next closest pickup'}
+            </button>
+          ) : null}
+          <button type="button" className="btn outline" onClick={onClose}>
+            Back to all pickups
+          </button>
+          <p className="foot">Claims are checked and saved together, so only one volunteer can hold a bundle.</p>
+        </>
+      ) : options.length === 0 ? (
+        <>
+          <p className="lead mt-12">
+            No collection point currently has {item} free for this request. Check back in a few minutes or pick another request on the
+            board.
+          </p>
+          <button type="button" className="btn outline" onClick={onClose}>
+            Back to pickups
+          </button>
+        </>
+      ) : (
+        <>
+          <div className="lbl">Where will you pick it up?</div>
+          <div className="opt-list" role="radiogroup" aria-label="Pickup point">
+            {options.map((o) => {
+              const on = chosen?.point.pointId === o.point.pointId;
+              return (
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  key={o.point.pointId}
+                  className={`opt-card${on ? ' on' : ''}`}
+                  onClick={() => {
+                    setPointId(o.point.pointId);
+                    setQty(Math.min(o.stock.available, r.remaining));
+                  }}
+                >
+                  <span className="radio">{on ? <Icon name="check" size={13} /> : null}</span>
+                  <span className="grow">
+                    <strong>{o.point.name}</strong>
+                    <span className="sm">
+                      {o.point.area} · {o.stock.available} free{o.stock.reserved ? `, ${o.stock.reserved} reserved` : ''} ·{' '}
+                      {o.distanceKm} km to shelter
+                    </span>
+                    <span className="sm">{o.point.openHours}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {chosen ? (
+            <>
+              <div className="row between mt-16">
+                <div>
+                  <div className="lbl">How many?</div>
+                  <p className="note">Up to {plural(maxQty, item)} from this point.</p>
+                </div>
+                <Stepper value={safeQty} min={1} max={maxQty} onChange={setQty} label={item} />
+              </div>
+              {maxQty < r.remaining ? (
+                <p className="note mt-8">
+                  This point has {maxQty} of the {r.remaining} still needed — claim what is free and another volunteer can cover the
+                  rest.
+                </p>
+              ) : null}
+            </>
+          ) : null}
+
+          <button
+            type="button"
+            className="btn primary"
+            disabled={busy !== null || !chosen}
+            onClick={() =>
+              chosen &&
+              onClaim({
+                shelterId: r.shelterId,
+                requestId: r.requestId,
+                pointId: chosen.point.pointId,
+                sku: r.sku,
+                qty: safeQty,
+                itemLabel: r.itemLabel,
+                pointName: chosen.point.name,
+              })
+            }
+          >
+            {busy === key ? 'Claiming…' : `Claim ${plural(safeQty, item)}`}
+          </button>
+          <p className="foot">Claims are checked and saved together, so only one volunteer can hold a bundle.</p>
+        </>
+      )}
+    </Sheet>
+  );
+}
+
+/* --------------------------- Conflict explanation ------------------------ */
+
+function ConflictView({
+  conflict,
+  data,
+  clock,
+  busy,
+  onBack,
+  onClaim,
+}: {
+  conflict: ConflictState;
+  data: ViewProps['data'];
+  clock: number;
+  busy: string | null;
+  onBack: () => void;
+  onClaim: (input: ClaimInput) => void;
+}) {
+  const { info, itemLabel, shelterId } = conflict;
+  const item = itemLabel.toLowerCase();
+  const holder = info.details.heldBy;
+  const lead = holder
+    ? `${holder.volunteerName} claimed these ${plural(info.details.requestedQty, item)} a moment before you. Nothing changed on your side, and no stock was held for you.`
+    : `${info.message} Nothing changed on your side, and no stock was held for you.`;
+  const first = info.alternatives[0];
+  const rest = info.alternatives.slice(1);
+
+  const claimAlt = (alt: Alternative) =>
+    onClaim({
       shelterId: alt.request.shelterId,
       requestId: alt.request.requestId,
       pointId: alt.point.pointId,
@@ -92,376 +455,286 @@ function TonightBoard({ data, userId, clock, refresh, notify, goTab }: ViewProps
       itemLabel: alt.itemLabel,
       pointName: alt.point.name,
     });
-  }
-
-  async function claimAlternativeQty(alt: Alternative, qty: number) {
-    await doClaim({
-      shelterId: alt.request.shelterId,
-      requestId: alt.request.requestId,
-      pointId: alt.point.pointId,
-      sku: alt.sku,
-      qty,
-      itemLabel: alt.itemLabel,
-      pointName: alt.point.name,
-    });
-  }
 
   return (
-    <div className="stack">
-      <section className="board-head">
-        <div>
-          <p className="eyebrow">Tonight · ranked by cold-night urgency</p>
-          <h2 className="display">Where the cold hurts most first</h2>
+    <div>
+      <section className="notice" role="alert">
+        <div className="nicon">
+          <Icon name="alert" />
         </div>
-        <p className="formula" title="Score = 40% cold + 25% unmet gap + 20% waiting time + 15% urgent flag">
-          <Icon name="spark" size={14} /> 40% tonight's low · 25% unmet gap · 20% hours waiting · 15% urgent
-        </p>
+        <Badge tone="hot">Claim not saved</Badge>
+        <h1>Just taken</h1>
+        <p className="lead">{lead}</p>
       </section>
 
-      {open.length === 0 ? (
-        <EmptyState icon="check" title="Every open request is covered for now" hint="New shelter needs will appear here the moment they are posted." />
-      ) : (
-        <div className="request-list">
-          {open.map((r) => {
-            const expanded = openId === r.requestId;
-            const options = expanded ? pickupOptions(r, data.points) : [];
-            const chosenPoint = selectedPoint[r.requestId] ?? options[0]?.point.pointId ?? '';
-            const chosen = options.find((o) => o.point.pointId === chosenPoint) ?? options[0];
-            const maxQty = chosen ? Math.min(chosen.stock.available, r.remaining) : 0;
-            const qty = Math.max(1, Math.min(qtyByReq[r.requestId] ?? maxQty, maxQty || 1));
-            const key = chosen ? `${r.requestId}|${chosen.point.pointId}` : '';
-            return (
-              <article key={r.requestId} className={`card request-card ${r.urgency === 'urgent' ? 'is-urgent' : ''}`}>
-                <div className="request-top">
-                  <ScoreRing score={r.score} />
-                  <div className="request-main">
-                    <div className="row wrap gap-6">
-                      {r.urgency === 'urgent' ? (
-                        <Pill tone="hot" icon="flame">
-                          Urgent
-                        </Pill>
-                      ) : (
-                        <Pill tone="cool">Normal</Pill>
-                      )}
-                      <span className="pill pill-muted" title={`Weather: ${r.parts.weatherSource}`}>
-                        <Icon name="pin" size={13} /> {r.shelterName}
-                      </span>
-                    </div>
-                    <h3>
-                      {plural(r.remaining, r.itemLabel.toLowerCase())} needed
-                      {r.remaining < r.qtyNeeded ? <span className="muted"> · {r.qtyNeeded} asked</span> : null}
-                    </h3>
-                    <div className="meta-row">
-                      <span>
-                        <Icon name="clock" size={14} /> {formatNeededBy(r.neededBy, clock)}
-                      </span>
-                      <span>
-                        <Icon name="flame" size={14} /> {r.parts.forecastLowC}°C low {r.parts.weatherSource === 'estimate' ? '(est.)' : ''}
-                      </span>
-                      <span>waited {r.parts.hoursWaiting < 1 ? `${Math.round(r.parts.hoursWaiting * 60)}m` : `${r.parts.hoursWaiting}h`}</span>
-                    </div>
-                  </div>
-                </div>
+      {first ? (
+        <>
+          <h2 className="sec">Next closest pickup</h2>
+          <article className="card feature mt-12">
+            <PilePic seed={`${first.request.requestId}:${first.point.pointId}`} tag={first.point.name} />
+            <div className="row between mt-12">
+              <Badge tone={first.request.urgency === 'urgent' ? 'hot' : 'grey'}>
+                {first.request.urgency === 'urgent' ? 'Urgent' : 'Normal'}
+              </Badge>
+              <span className="by">
+                <Icon name="clock" size={16} />
+                {formatNeededBy(first.request.neededBy, clock)}
+              </span>
+            </div>
+            <h3>
+              {plural(first.qty, item)} for {first.request.shelterName}
+            </h3>
+            <div className="meta">
+              <Icon name="pin" size={16} />
+              <span>
+                <b>{first.point.name}</b> · {first.point.distanceKm} km to shelter
+              </span>
+            </div>
+            <div className="meta">
+              <Icon name="box" size={16} />
+              <span>
+                {first.request.shelterId === shelterId
+                  ? 'Same shelter, so your route can still end there.'
+                  : `Shelter still needs ${first.request.remaining} of ${first.request.qtyNeeded} · ${first.available} free at this point.`}
+              </span>
+            </div>
+            <button type="button" className="btn primary" disabled={busy !== null} onClick={() => claimAlt(first)}>
+              {busy !== null ? 'Claiming…' : 'Claim this pickup'}
+            </button>
+          </article>
 
-                {r.note ? <p className="note">“{r.note}”</p> : null}
-
-                <div className="progress-row">
-                  <div className="progress-labels">
-                    <span>{r.delivered} delivered</span>
-                    {r.committed > 0 ? <span>{r.committed} on the way</span> : null}
-                    <span>{r.remaining} still needed</span>
-                  </div>
-                  <NeedBar delivered={r.delivered} committed={r.committed} needed={r.qtyNeeded} />
-                </div>
-
-                <details className="score-details">
-                  <summary>Why this score? {r.score}/100</summary>
-                  <div className="score-parts">
-                    <span>Cold {r.parts.cold}/40 ({r.parts.forecastLowC}°C)</span>
-                    <span>Gap {r.parts.gap}/25</span>
-                    <span>Wait {r.parts.wait}/20</span>
-                    <span>Urgent {r.parts.urgent}/15</span>
-                  </div>
-                </details>
-
-                <div className="card-actions">
-                  <button
-                    className={`btn ${expanded ? 'btn-ghost' : 'btn-primary'}`}
-                    onClick={() => {
-                      setOpenId(expanded ? null : r.requestId);
-                      setQtyByReq((q) => ({ ...q, [r.requestId]: undefined as any }));
-                    }}
-                  >
-                    {expanded ? 'Close' : 'Find a pickup'} <Icon name="arrow" size={16} />
-                  </button>
-                </div>
-
-                {expanded ? (
-                  <div className="pickup-picker">
-                    <p className="picker-label">Pick a pile nearby</p>
-                    {options.length === 0 ? (
-                      <p className="hint">No collection point currently has {r.itemLabel.toLowerCase()} free. Check back or choose another request.</p>
-                    ) : (
-                      <>
-                        <div className="option-list">
-                          {options.map((o) => (
-                            <label key={o.point.pointId} className={`option ${chosenPoint === o.point.pointId ? 'is-selected' : ''}`}>
-                              <input
-                                type="radio"
-                                name={`point-${r.requestId}`}
-                                checked={chosenPoint === o.point.pointId}
-                                onChange={() => {
-                                  setSelectedPoint((s) => ({ ...s, [r.requestId]: o.point.pointId }));
-                                  setQtyByReq((q) => ({ ...q, [r.requestId]: Math.min(o.stock.available, r.remaining) }));
-                                }}
-                              />
-                              <div className="option-body">
-                                <strong>{o.point.name}</strong>
-                                <span className="muted">
-                                  {o.point.area} · {o.stock.available} free{o.stock.reserved ? `, ${o.stock.reserved} reserved` : ''} · {o.distanceKm} km to shelter
-                                </span>
-                                <span className="muted small">{o.point.openHours}</span>
-                              </div>
-                            </label>
-                          ))}
-                        </div>
-                        {chosen ? (
-                          <div className="claim-row">
-                            <div className="stepper" aria-label="Quantity">
-                              <button
-                                className="step-btn"
-                                disabled={qty <= 1}
-                                onClick={() => setQtyByReq((q) => ({ ...q, [r.requestId]: Math.max(1, qty - 1) }))}
-                                aria-label="Less"
-                              >
-                                −
-                              </button>
-                              <output>{qty}</output>
-                              <button
-                                className="step-btn"
-                                disabled={qty >= maxQty}
-                                onClick={() => setQtyByReq((q) => ({ ...q, [r.requestId]: Math.min(maxQty, qty + 1) }))}
-                                aria-label="More"
-                              >
-                                +
-                              </button>
-                            </div>
-                            <button
-                              className="btn btn-warm grow"
-                              disabled={busy !== null}
-                              onClick={() =>
-                                doClaim({
-                                  shelterId: r.shelterId,
-                                  requestId: r.requestId,
-                                  pointId: chosen.point.pointId,
-                                  sku: r.sku,
-                                  qty,
-                                  itemLabel: r.itemLabel,
-                                  pointName: chosen.point.name,
-                                })
-                              }
-                            >
-                              {busy === key ? 'Claiming…' : `Claim ${plural(qty, r.itemLabel.toLowerCase())}`}
-                            </button>
-                          </div>
-                        ) : null}
-                        {maxQty < r.remaining ? (
-                          <p className="hint">This point has {maxQty} of the {r.remaining} needed — claim what is free and another volunteer can cover the rest.</p>
-                        ) : null}
-                      </>
-                    )}
-                  </div>
-                ) : null}
-              </article>
-            );
-          })}
-        </div>
-      )}
-
-      {inMotion.length > 0 ? (
-        <section className="card soft">
-          <h3 className="section-title">Covered by pickups in motion</h3>
-          <div className="mini-list">
-            {inMotion.map((r) => (
-              <div key={r.requestId} className="mini-row">
-                <NeedBar delivered={r.delivered} committed={r.committed} needed={r.qtyNeeded} />
-                <div className="mini-row-text">
-                  <strong>{r.shelterName}</strong>
-                  <span className="muted">
-                    {plural(r.qtyNeeded, r.itemLabel.toLowerCase())} · {r.committed} claimed{r.delivered ? `, ${r.delivered} delivered` : ''}
-                  </span>
-                </div>
-                <Pill tone="cool" icon="truck">
-                  In motion
-                </Pill>
+          {rest.length > 0 ? (
+            <>
+              <h2 className="sec">Other pickups nearby</h2>
+              <div className="stack">
+                {rest.map((alt) => {
+                  const k = `${alt.request.shelterId}|${alt.request.requestId}|${alt.point.pointId}`;
+                  return (
+                    <article key={k} className="card">
+                      <div className="row between">
+                        <Badge tone={alt.request.urgency === 'urgent' ? 'hot' : 'grey'}>
+                          {alt.request.urgency === 'urgent' ? 'Urgent' : 'Normal'}
+                        </Badge>
+                        <span className="by">
+                          <Icon name="clock" size={16} />
+                          {formatNeededBy(alt.request.neededBy, clock)}
+                        </span>
+                      </div>
+                      <h3>
+                        {plural(alt.qty, item)} for {alt.request.shelterName}
+                      </h3>
+                      <div className="meta">
+                        <Icon name="pin" size={16} />
+                        <span>
+                          <b>{alt.point.name}</b> · {alt.point.distanceKm} km to shelter
+                        </span>
+                      </div>
+                      <div className="meta">
+                        <Icon name="box" size={16} />
+                        <span>
+                          Shelter still needs {alt.request.remaining} of {alt.request.qtyNeeded} · score {alt.request.score}/100
+                        </span>
+                      </div>
+                      <button type="button" className="btn primary" disabled={busy !== null} onClick={() => claimAlt(alt)}>
+                        {busy !== null ? 'Claiming…' : 'Claim this pickup'}
+                      </button>
+                    </article>
+                  );
+                })}
               </div>
-            ))}
-          </div>
-        </section>
-      ) : null}
+            </>
+          ) : null}
 
-      <ConflictSheet
-        conflict={conflict}
-        pointsById={pointsById}
-        clock={clock}
-        busy={busy}
-        onClose={() => setConflict(null)}
-        onClaimAlternative={claimAlternative}
-        onClaimAlternativeQty={claimAlternativeQty}
-      />
+          <button type="button" className="btn outline" onClick={onBack}>
+            Back to all pickups
+          </button>
+        </>
+      ) : (
+        <>
+          <h2 className="sec">No other pickup right now</h2>
+          <div className="stack">
+            <EmptyState
+              icon="box"
+              title={`No other open pickup for ${item}`}
+              hint="Try another item on the board, or check again in a minute."
+            />
+          </div>
+          <button type="button" className="btn outline" onClick={onBack}>
+            Back to all pickups
+          </button>
+        </>
+      )}
+      <p className="foot">Claims are checked and saved together, so only one volunteer can hold a bundle.</p>
     </div>
   );
 }
 
-/* -------------------------- Conflict explanation -------------------------- */
+/* ------------------------------- My claims ------------------------------- */
 
-function ConflictSheet({
-  conflict,
-  pointsById,
+function claimBadge(c: ClaimDTO): { text: string; tone: 'hot' | 'green' | 'grey' } {
+  if (c.status === 'CLAIMED') return { text: 'Collect now', tone: 'hot' };
+  if (c.status === 'COLLECTED') return { text: 'On the way', tone: 'green' };
+  if (c.status === 'DELIVERED') return { text: 'Awaiting confirmation', tone: 'grey' };
+  if (c.status === 'CONFIRMED') return { text: 'Confirmed', tone: 'green' };
+  if (c.releaseReason === 'EXPIRED') return { text: 'Lease expired', tone: 'grey' };
+  if (c.releaseReason === 'RETURNED_TO_POINT') return { text: 'Returned to point', tone: 'grey' };
+  return { text: 'Released', tone: 'grey' };
+}
+
+type ClaimRoute = {
+  from: { lat: number; lng: number; label: string };
+  to: { lat: number; lng: number; label: string };
+  distanceKm: number;
+  minutes: number;
+  pointName: string;
+  pointArea: string;
+  neededBy?: number;
+};
+
+function routeForClaim(c: ClaimDTO, data: Bootstrap): ClaimRoute | null {
+  const point = data.points.find((p) => p.pointId === c.pointId);
+  const req = data.requests.find((r) => r.shelterId === c.shelterId && r.requestId === c.requestId);
+  if (!point || !req) return null;
+  const distanceKm = round1(haversineKm(point.lat, point.lng, req.lat, req.lng));
+  return {
+    from: { lat: point.lat, lng: point.lng, label: point.name },
+    to: { lat: req.lat, lng: req.lng, label: c.shelterName },
+    distanceKm,
+    // Delhi traffic on a winter night: about 20 km/h door to door.
+    minutes: Math.max(2, Math.round((distanceKm / 20) * 60)),
+    pointName: point.name,
+    pointArea: point.area,
+    neededBy: req.neededBy,
+  };
+}
+
+function RoutePreview({ route, progress, onOpen }: { route: ClaimRoute; progress: number; onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      className="route-card"
+      onClick={onOpen}
+      aria-label={`View your route from ${route.from.label} to ${route.to.label}`}
+    >
+      <RouteMap from={route.from} to={route.to} progress={progress} />
+      <span className="route-foot">
+        <Icon name="nav" size={16} />
+        <span>
+          <b>{route.distanceKm} km</b> straight-line · about {formatMinutes(route.minutes)}
+        </span>
+        <Icon name="chevron" size={16} className="chev" />
+      </span>
+    </button>
+  );
+}
+
+function RouteSheet({
+  claim,
+  route,
   clock,
   busy,
   onClose,
-  onClaimAlternative,
-  onClaimAlternativeQty,
+  onCollect,
+  onDeliver,
 }: {
-  conflict: { info: ConflictInfo; itemLabel: string } | null;
-  pointsById: Map<string, Point>;
+  claim: ClaimDTO;
+  route: ClaimRoute;
   clock: number;
   busy: string | null;
   onClose: () => void;
-  onClaimAlternative: (alt: Alternative) => void;
-  onClaimAlternativeQty: (alt: Alternative, qty: number) => void;
+  onCollect: () => void;
+  onDeliver: () => void;
 }) {
-  const [qtyOverride, setQtyOverride] = useState<Record<string, number>>({});
-  if (!conflict) return null;
-  const { info, itemLabel } = conflict;
-  const item = itemLabel.toLowerCase();
-  return (
-    <Sheet
-      open
-      onClose={onClose}
-      tone="warn"
-      title={
-        <span className="sheet-title">
-          <span className="warn-badge">
-            <Icon name="alert" size={18} />
-          </span>
-          Just missed it
-        </span>
-      }
-    >
-      <p className="conflict-message">{info.message}</p>
+  const item = claim.itemLabel.toLowerCase();
+  const progress = claim.status === 'CLAIMED' ? 0 : claim.status === 'COLLECTED' ? 0.55 : 1;
+  const maps = `https://www.google.com/maps/dir/?api=1&origin=${route.from.lat},${route.from.lng}&destination=${route.to.lat},${route.to.lng}`;
+  const statusCopy =
+    claim.status === 'CLAIMED'
+      ? `Collect the ${plural(claim.qty, item)} first; the route starts at the pickup point.`
+      : claim.status === 'COLLECTED'
+        ? `You are carrying ${plural(claim.qty, item)}. Mark delivered when you reach the shelter.`
+        : `Delivered. Waiting for ${claim.shelterName} to confirm receipt.`;
 
-      <div className="conflict-facts">
-        <div>
-          <span className="fact-label">At this point</span>
-          <strong>{info.details.stockAvailable} free</strong>
+  return (
+    <Sheet open onClose={onClose} title="Your route" subtitle={`${route.from.label} → ${route.to.label}`}>
+      <div className="route-frame">
+        <RouteMap from={route.from} to={route.to} progress={progress} height={240} />
+      </div>
+      <div className="row between mt-12">
+        <Badge tone="green" icon="nav">
+          Route preview
+        </Badge>
+        <span className="by">
+          <Icon name="clock" size={16} />
+          {claim.status === 'CLAIMED'
+            ? `Lease ${formatCountdown(claim.expiresAt - clock)}`
+            : claim.status === 'COLLECTED'
+              ? `Picked up ${timeAgo(claim.collectedAt ?? claim.updatedAt, clock)}`
+              : 'Delivered'}
+        </span>
+      </div>
+      <p className="lead mt-8">
+        <b>
+          {route.distanceKm} km straight-line, about {formatMinutes(route.minutes)}.
+        </b>{' '}
+        {statusCopy}
+      </p>
+      <div className="route-stops">
+        <div className="route-stop">
+          <span className="dot ring" />
+          <span>
+            <b>Pick up {plural(claim.qty, item)}</b>
+            <br />
+            <small>
+              {route.pointName} · {route.pointArea}
+            </small>
+          </span>
         </div>
-        <div>
-          <span className="fact-label">Shelter still needs</span>
-          <strong>
-            {info.details.request.status === 'CANCELLED'
-              ? 'request cancelled'
-              : info.details.request.remaining > 0
-                ? `${info.details.request.remaining} of ${info.details.request.qtyNeeded}`
-                : `covered (${info.details.request.committed} claimed, ${info.details.request.delivered} delivered)`}
-          </strong>
-        </div>
-        <div>
-          <span className="fact-label">Held by</span>
-          <strong>
-            {info.details.heldBy
-              ? `${info.details.heldBy.volunteerName} · ${info.details.heldBy.status.toLowerCase()}${info.details.heldBy.status === 'CLAIMED' ? ` · until ${formatClock(info.details.heldBy.expiresAt)}` : ''}`
-              : '—'}
-          </strong>
+        <div className="route-stop">
+          <span className="dot sq" />
+          <span>
+            <b>Deliver and confirm</b>
+            <br />
+            <small>
+              {claim.shelterName}
+              {route.neededBy ? ` · ${formatNeededBy(route.neededBy, clock)}` : ''}
+            </small>
+          </span>
         </div>
       </div>
-      <p className="conflict-why">
-        Nothing was double-booked: the stock, the request and your claim were checked and written as one transaction. Your claim was rejected cleanly.
-      </p>
-
-      <h3 className="alt-title">Next best pickups</h3>
-      {info.alternatives.length === 0 ? (
-        <p className="hint">No other open pickup for {item} right now. Try another item or check the board again in a minute.</p>
+      {claim.status === 'CLAIMED' ? (
+        <button type="button" className="btn primary" disabled={busy !== null} onClick={onCollect}>
+          {busy === claim.claimId ? 'Saving…' : 'Mark collected'}
+        </button>
+      ) : claim.status === 'COLLECTED' ? (
+        <button type="button" className="btn primary" disabled={busy !== null} onClick={onDeliver}>
+          {busy === claim.claimId ? 'Saving…' : 'Mark delivered'}
+        </button>
       ) : (
-        <div className="alt-list">
-          {info.alternatives.map((alt) => {
-            const key = `${alt.request.shelterId}|${alt.request.requestId}|${alt.point.pointId}`;
-            const qty = Math.max(1, Math.min(qtyOverride[key] ?? alt.qty, alt.qty));
-            return (
-              <div className="alt-card" key={key}>
-                <div className="alt-head">
-                  <ScoreRing score={alt.request.score} size={42} />
-                  <div>
-                    <strong>
-                      {plural(alt.qty, item)} for {alt.request.shelterName}
-                    </strong>
-                    <span className="muted">
-                      {alt.request.urgency === 'urgent' ? 'Urgent · ' : ''}
-                      needs {alt.request.remaining} · {formatNeededBy(alt.request.neededBy, clock)}
-                    </span>
-                  </div>
-                </div>
-                <p className="alt-point">
-                  <Icon name="box" size={14} /> {alt.point.name}, {alt.point.area} · {alt.available} free · {alt.point.distanceKm} km to shelter
-                </p>
-                <div className="claim-row">
-                  {alt.qty > 1 ? (
-                    <div className="stepper" aria-label="Quantity">
-                      <button
-                        className="step-btn"
-                        disabled={qty <= 1}
-                        onClick={() => setQtyOverride((q) => ({ ...q, [key]: qty - 1 }))}
-                        aria-label="Less"
-                      >
-                        −
-                      </button>
-                      <output>{qty}</output>
-                      <button
-                        className="step-btn"
-                        disabled={qty >= alt.qty}
-                        onClick={() => setQtyOverride((q) => ({ ...q, [key]: qty + 1 }))}
-                        aria-label="More"
-                      >
-                        +
-                      </button>
-                    </div>
-                  ) : null}
-                  <button
-                    className="btn btn-warm grow"
-                    disabled={busy !== null}
-                    onClick={() => (qty === alt.qty ? onClaimAlternative(alt) : onClaimAlternativeQty(alt, qty))}
-                  >
-                    {busy ? 'Claiming…' : `Claim this pickup`}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        <p className="foot">Waiting for {claim.shelterName} to confirm receipt. Nothing else to do.</p>
       )}
+      <a className="btn outline" href={maps} target="_blank" rel="noreferrer">
+        <Icon name="nav" size={16} />
+        Open in Google Maps
+      </a>
+      <p className="foot">
+        Straight-line distance from the seeded coordinates. Blanket Run does not share live GPS; the shelter sees the pickup when you
+        mark it delivered.
+      </p>
     </Sheet>
   );
 }
 
-/* ------------------------------ My pickups ------------------------------ */
-
-function claimStatusLabel(c: ClaimDTO): { text: string; tone: 'hot' | 'warm' | 'good' | 'cool' | 'muted' } {
-  if (c.status === 'CLAIMED') return { text: 'Claimed · collect now', tone: 'warm' };
-  if (c.status === 'COLLECTED') return { text: c.isSurplus ? 'Surplus · needs a shelter' : 'Collected · deliver', tone: c.isSurplus ? 'hot' : 'cool' };
-  if (c.status === 'DELIVERED') return { text: 'Delivered · awaiting confirmation', tone: 'cool' };
-  if (c.status === 'CONFIRMED') return { text: 'Confirmed by shelter', tone: 'good' };
-  if (c.releaseReason === 'EXPIRED') return { text: 'Released · lease expired', tone: 'muted' };
-  if (c.releaseReason === 'RETURNED_TO_POINT') return { text: 'Returned to collection point', tone: 'muted' };
-  return { text: 'Released', tone: 'muted' };
-}
-
-function MyPickups({ data, userId, clock, refresh, notify }: ViewProps) {
+function MyClaims({ data, userId, clock, refresh, notify, goTab }: ViewProps) {
   const mine = data.claims.filter((c) => c.volunteerId === userId);
   const surplus = mine.filter((c) => c.status === 'COLLECTED' && c.isSurplus);
-  const active = mine.filter((c) => c.status === 'CLAIMED' || (c.status === 'COLLECTED' && !c.isSurplus));
-  const history = mine.filter((c) => ['DELIVERED', 'CONFIRMED', 'RELEASED'].includes(c.status));
+  // Unassigned surplus is shown in its own card above, not as a normal delivery.
+  const active = mine.filter((c) => !c.isSurplus && (c.status === 'CLAIMED' || c.status === 'COLLECTED' || c.status === 'DELIVERED'));
+  const history = mine.filter((c) => c.status === 'CONFIRMED' || c.status === 'RELEASED');
   const [busy, setBusy] = useState<string | null>(null);
+  const [routeId, setRouteId] = useState<string | null>(null);
+  const routeClaim = active.find((c) => c.claimId === routeId) ?? null;
+  const route = routeClaim ? routeForClaim(routeClaim, data) : null;
 
   async function act(key: string, fn: () => Promise<unknown>, success: string) {
     setBusy(key);
@@ -478,117 +751,207 @@ function MyPickups({ data, userId, clock, refresh, notify }: ViewProps) {
   }
 
   return (
-    <div className="stack">
-      <section className="board-head">
-        <div>
-          <p className="eyebrow">My pickups</p>
-          <h2 className="display">Carry it, deliver it, get it confirmed</h2>
-        </div>
-      </section>
+    <div>
+      <h1>My claims</h1>
+      <p className="sub">Carry it, deliver it, get it confirmed by the shelter.</p>
 
       {surplus.map((c) => (
         <SurplusCard key={c.claimId} claim={c} data={data} clock={clock} busy={busy} act={act} />
       ))}
 
       {active.length === 0 && surplus.length === 0 ? (
-        <EmptyState icon="truck" title="No active pickups" hint="Claim a pickup from the Tonight board and it will show up here." />
-      ) : null}
+        <div className="mt-16">
+          <EmptyState
+            icon="hand"
+            title="No active pickups"
+            hint="Claim a pickup from Open pickups and it will show up here with its lease and next step."
+          />
+          <button type="button" className="btn outline" onClick={() => goTab('pickups')}>
+            Browse open pickups
+          </button>
+        </div>
+      ) : (
+        <div className="stack">
+          {active.map((c) => {
+            const label = claimBadge(c);
+            const item = c.itemLabel.toLowerCase();
+            const expired = c.status === 'CLAIMED' && c.expiresAt <= clock;
+            const point = data.points.find((p) => p.pointId === c.pointId);
+            const targetReq = data.requests.find((r) => r.shelterId === c.shelterId && r.requestId === c.requestId);
+            const leaseSoon = c.status === 'CLAIMED' && c.expiresAt - clock < 5 * 60_000;
+            const claimRoute = routeForClaim(c, data);
 
-      {active.map((c) => {
-        const label = claimStatusLabel(c);
-        const expired = c.status === 'CLAIMED' && c.expiresAt <= clock;
-        const point = data.points.find((p) => p.pointId === c.pointId);
-        const targetReq = data.requests.find((r) => r.shelterId === c.shelterId && r.requestId === c.requestId);
-        return (
-          <article key={c.claimId} className="card pickup-card">
-            <div className="pickup-head">
-              <div>
-                <Pill tone={label.tone}>{label.text}</Pill>
-                <h3>
-                  {plural(c.qtyForRequest || c.qty, c.itemLabel.toLowerCase())}
-                  {c.status === 'CLAIMED' ? ' waiting at' : ' for'} {c.status === 'CLAIMED' ? c.pointName : c.shelterName}
-                </h3>
-              </div>
-              {c.status === 'CLAIMED' ? (
-                <div className={`lease ${expired ? 'lease-expired' : ''}`}>
-                  <span className="fact-label">Lease</span>
-                  <strong>{expired ? 'expiring…' : formatCountdown(c.expiresAt - clock)}</strong>
-                </div>
-              ) : null}
-            </div>
-
-            {c.status === 'CLAIMED' ? (
-              <>
-                <p className="muted">
-                  Pick up from <strong>{c.pointName}</strong>
-                  {point ? ` · ${point.area} · ${point.openHours}` : ''}. For <strong>{c.shelterName}</strong>
-                  {targetReq ? ` (${formatNeededBy(targetReq.neededBy, clock)})` : ''}.
-                </p>
-                <p className="hint">If you do not collect before {formatClock(c.expiresAt)}, this pickup releases itself back to the board for another volunteer.</p>
-                <div className="card-actions">
+            if (c.status === 'CLAIMED') {
+              return (
+                <article key={c.claimId} className="card feature">
+                  <div className="row between">
+                    <Badge tone={label.tone}>{label.text}</Badge>
+                    <span className={`by${expired || leaseSoon ? ' warn' : ''}`}>
+                      <Icon name="clock" size={16} />
+                      Lease {expired ? 'ending…' : formatCountdown(c.expiresAt - clock)}
+                    </span>
+                  </div>
+                  <h3>
+                    {plural(c.qtyForRequest || c.qty, item)} for {c.shelterName}
+                  </h3>
+                  <div className="meta">
+                    <Icon name="pin" size={16} />
+                    <span>
+                      Pick up at <b>{c.pointName}</b>
+                      {point ? ` · ${point.area} · ${point.openHours}` : ''}
+                    </span>
+                  </div>
+                  <div className="meta">
+                    <Icon name="box" size={16} />
+                    <span>
+                      Deliver to <b>{c.shelterName}</b>
+                      {targetReq ? ` · ${formatNeededBy(targetReq.neededBy, clock)}` : ''}
+                    </span>
+                  </div>
+                  {claimRoute ? (
+                    <RoutePreview route={claimRoute} progress={0} onOpen={() => setRouteId(c.claimId)} />
+                  ) : null}
+                  <p className="foot">
+                    If you do not collect before {formatClock(c.expiresAt)}, this pickup releases itself back to the board for another
+                    volunteer.
+                  </p>
                   <button
-                    className="btn btn-warm"
+                    type="button"
+                    className="btn primary"
                     disabled={busy !== null || expired}
-                    onClick={() => act(c.claimId, () => client.collect(userId, c.claimId), `Collected ${plural(c.qty, c.itemLabel.toLowerCase())}. Head to ${c.shelterName}.`)}
+                    onClick={() =>
+                      act(
+                        c.claimId,
+                        () => client.collect(userId, c.claimId),
+                        `Collected ${plural(c.qty, item)}. Head to ${c.shelterName}.`,
+                      )
+                    }
                   >
                     {busy === c.claimId ? 'Saving…' : expired ? 'Lease ending…' : 'Mark collected'}
                   </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <p className="muted">
-                  {c.isSurplus
-                    ? 'These were collected for a request that changed. Attach them to another shelter below.'
-                    : (
-                      <>
-                        Deliver to <strong>{c.shelterName}</strong>. {targetReq && targetReq.status === 'CANCELLED' ? 'The request was cancelled.' : targetReq && targetReq.delivered + c.qtyForRequest >= targetReq.qtyNeeded ? 'This completes their ask.' : `They still need ${targetReq?.remaining ?? '—'} more after this.`}
-                      </>
-                    )}
-                </p>
-                {!c.isSurplus ? (
-                  <div className="card-actions">
-                    <button
-                      className="btn btn-warm"
-                      disabled={busy !== null}
-                      onClick={() => act(c.claimId, () => client.deliver(userId, c.claimId), `Marked delivered to ${c.shelterName}. They will confirm receipt.`)}
-                    >
-                      {busy === c.claimId ? 'Saving…' : 'Mark delivered'}
-                    </button>
-                  </div>
-                ) : null}
-              </>
-            )}
-          </article>
-        );
-      })}
+                </article>
+              );
+            }
 
-      {history.length > 0 ? (
-        <section className="card soft">
-          <h3 className="section-title">Recent</h3>
-          <div className="mini-list">
-            {history.map((c) => {
-              const label = claimStatusLabel(c);
+            if (c.status === 'COLLECTED') {
               return (
-                <div key={c.claimId} className="mini-row">
-                  <div className="mini-row-text">
-                    <strong>
-                      {plural(c.qtyForRequest || c.qty, c.itemLabel.toLowerCase())} → {c.shelterName}
-                    </strong>
-                    <span className="muted">
-                      {c.releaseReason === 'EXPIRED'
-                        ? 'Lease lapsed before pickup; stock went back to the board'
-                        : c.releaseReason === 'REQUEST_SHRUNK' || c.releaseReason === 'REQUEST_CANCELLED'
-                          ? `Closed when ${c.shelterName} changed their request`
-                          : `${timeAgo(c.updatedAt, clock)}`}
+                <article key={c.claimId} className="card">
+                  <div className="row between">
+                    <Badge tone={label.tone}>{label.text}</Badge>
+                    <span className="by">
+                      <Icon name="truck" size={16} />
+                      Picked up {timeAgo(c.collectedAt ?? c.updatedAt, clock)}
                     </span>
                   </div>
-                  <Pill tone={label.tone}>{label.text}</Pill>
-                </div>
+                  <h3>
+                    {plural(c.qty, item)} for {c.shelterName}
+                  </h3>
+                  <div className="meta">
+                    <Icon name="home" size={16} />
+                    <span>
+                      {targetReq && targetReq.status === 'CANCELLED'
+                        ? 'The shelter cancelled this request — check if these can be re-routed.'
+                        : `Deliver to ${c.shelterName}. ${
+                            targetReq && targetReq.delivered + c.qtyForRequest >= targetReq.qtyNeeded
+                              ? 'This completes their ask.'
+                              : `They still need ${targetReq?.remaining ?? '—'} more after this.`
+                          }`}
+                    </span>
+                  </div>
+                  {claimRoute ? (
+                    <RoutePreview route={claimRoute} progress={0.55} onOpen={() => setRouteId(c.claimId)} />
+                  ) : null}
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={busy !== null}
+                    onClick={() =>
+                      act(c.claimId, () => client.deliver(userId, c.claimId), `Marked delivered to ${c.shelterName}. They will confirm receipt.`)
+                    }
+                  >
+                    {busy === c.claimId ? 'Saving…' : 'Mark delivered'}
+                  </button>
+                </article>
               );
-            })}
+            }
+
+            return (
+              <article key={c.claimId} className="card">
+                <div className="row between">
+                  <Badge tone={label.tone}>{label.text}</Badge>
+                  <span className="by">
+                    <Icon name="clock" size={16} />
+                    {timeAgo(c.deliveredAt ?? c.updatedAt, clock)}
+                  </span>
+                </div>
+                <h3>
+                  {plural(c.qtyForRequest || c.qty, item)} delivered to {c.shelterName}
+                </h3>
+                <div className="meta">
+                  <Icon name="check" size={16} />
+                  <span>Waiting for {c.shelterName} to confirm receipt. Nothing else to do.</span>
+                </div>
+                {claimRoute ? (
+                  <RoutePreview route={claimRoute} progress={1} onOpen={() => setRouteId(c.claimId)} />
+                ) : null}
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {routeClaim && route ? (
+        <RouteSheet
+          claim={routeClaim}
+          route={route}
+          clock={clock}
+          busy={busy}
+          onClose={() => setRouteId(null)}
+          onCollect={() =>
+            act(
+              routeClaim.claimId,
+              () => client.collect(userId, routeClaim.claimId),
+              `Collected ${plural(routeClaim.qty, routeClaim.itemLabel.toLowerCase())}. Head to ${routeClaim.shelterName}.`,
+            )
+          }
+          onDeliver={() =>
+            act(
+              routeClaim.claimId,
+              () => client.deliver(userId, routeClaim.claimId),
+              `Marked delivered to ${routeClaim.shelterName}. They will confirm receipt.`,
+            )
+          }
+        />
+      ) : null}
+
+      {history.length > 0 ? (
+        <>
+          <h2 className="sec">Recent</h2>
+          <div className="card flat mt-12">
+            <div className="list">
+              {history.map((c) => {
+                const label = claimBadge(c);
+                return (
+                  <div key={c.claimId} className="list-row">
+                    <div className="lr-main">
+                      <strong>
+                        {plural(c.qtyForRequest || c.qty, c.itemLabel.toLowerCase())} → {c.shelterName}
+                      </strong>
+                      <span className="lr-sub">
+                        {c.releaseReason === 'EXPIRED'
+                          ? 'Lease lapsed before pickup; stock went back to the board'
+                          : c.releaseReason === 'REQUEST_SHRUNK' || c.releaseReason === 'REQUEST_CANCELLED'
+                            ? `Closed when ${c.shelterName} changed their request`
+                            : `Confirmed ${timeAgo(c.confirmedAt ?? c.updatedAt, clock)}`}
+                      </span>
+                    </div>
+                    <Badge tone={label.tone}>{label.text}</Badge>
+                  </div>
+                );
+              })}
+            </div>
           </div>
-        </section>
+        </>
       ) : null}
     </div>
   );
@@ -607,71 +970,121 @@ function SurplusCard({
   busy: string | null;
   act: (key: string, fn: () => Promise<unknown>, success: string) => Promise<void>;
 }) {
+  const item = claim.itemLabel.toLowerCase();
   const targets = data.requests
-    .filter((r) => r.status === 'OPEN' && r.remaining >= claim.surplus && r.category === claim.category && r.size === claim.size)
+    .filter(
+      (r) =>
+        r.status === 'OPEN' && r.remaining >= claim.surplus && r.category === claim.category && r.size === claim.size,
+    )
     .sort((a, b) => b.score - a.score);
   return (
-    <article className="card surplus-card">
-      <div className="pickup-head">
-        <div>
-          <Pill tone="hot" icon="alert">
-            Surplus · request changed mid-route
-          </Pill>
-          <h3>
-            {plural(claim.surplus, claim.itemLabel.toLowerCase())} are no longer needed by {claim.shelterName}
-          </h3>
-        </div>
+    <section className="notice mt-12" aria-label="Surplus items">
+      <div className="nicon">
+        <Icon name="alert" />
       </div>
-      <p className="muted">
-        You are carrying {plural(claim.qty, claim.itemLabel.toLowerCase())}. {claim.shelterName} cut their ask, so{' '}
-        {plural(claim.surplus, claim.itemLabel.toLowerCase())} can go to the next shelter that needs them — no trip wasted.
+      <Badge tone="hot">Surplus · request changed mid-route</Badge>
+      <h3 className="mt-8" style={{ fontSize: 20, lineHeight: '25px' }}>
+        {plural(claim.surplus, item)} no longer needed by {claim.shelterName}
+      </h3>
+      <p className="lead">
+        You are carrying {plural(claim.qty, item)}. {claim.shelterName} cut their ask, so {plural(claim.surplus, item)} can go to the
+        next shelter that needs them — no trip wasted.
       </p>
-      {targets.length > 0 ? (
-        <div className="alt-list">
-          {targets.slice(0, 2).map((t) => (
-            <div key={t.requestId} className="alt-row">
-              <div>
-                <strong>
-                  {t.shelterName} needs {plural(t.remaining, t.itemLabel.toLowerCase())}
-                </strong>
-                <span className="muted">
-                  {t.urgency === 'urgent' ? 'Urgent · ' : ''}score {t.score} · {formatNeededBy(t.neededBy, clock)}
+      {targets.slice(0, 2).map((t) => (
+        <div key={t.requestId} className="pick-card">
+          <strong>
+            {t.shelterName} needs {plural(t.remaining, t.itemLabel.toLowerCase())}
+          </strong>
+          <span className="lr-sub">
+            {t.urgency === 'urgent' ? 'Urgent · ' : ''}score {t.score}/100 · {formatNeededBy(t.neededBy, clock)}
+          </span>
+          <button
+            type="button"
+            className="btn primary sm"
+            disabled={busy !== null}
+            onClick={() =>
+              act(
+                claim.claimId,
+                () => client.reroute(claim.volunteerId, claim.claimId, t.shelterId, t.requestId),
+                `Attached ${plural(claim.surplus, item)} to ${t.shelterName}. Deliver when you arrive.`,
+              )
+            }
+          >
+            {busy === claim.claimId ? 'Saving…' : `Attach to ${t.shelterName}`}
+          </button>
+        </div>
+      ))}
+      {targets.length === 0 ? (
+        <p className="foot">No open shelter needs this many {item} right now. You can return them to {claim.pointName}.</p>
+      ) : null}
+      <button
+        type="button"
+        className="btn outline"
+        disabled={busy !== null}
+        onClick={() =>
+          act(
+            claim.claimId,
+            () => client.returnToPoint(claim.volunteerId, claim.claimId),
+            `Returned ${plural(claim.surplus, item)} to ${claim.pointName}.`,
+          )
+        }
+      >
+        Return to {claim.pointName}
+      </button>
+    </section>
+  );
+}
+
+/* ----------------------------- Volunteer stock --------------------------- */
+
+function VolunteerStock({ data, clock }: ViewProps) {
+  return (
+    <div>
+      <h1>Stock</h1>
+      <p className="sub">What is free to claim at each collection point right now.</p>
+      <div className="stack">
+        {data.points.map((p) => {
+          const free = p.stock.reduce((n, s) => n + s.available, 0);
+          const reserved = p.stock.reduce((n, s) => n + s.reserved, 0);
+          const rows = p.stock.filter((s) => s.available > 0 || s.reserved > 0);
+          return (
+            <article key={p.pointId} className="card">
+              <div className="row between">
+                <h3>{p.name}</h3>
+                <Badge tone={free > 0 ? 'green' : 'grey'}>{free} free</Badge>
+              </div>
+              <div className="meta">
+                <Icon name="pin" size={16} />
+                <span>
+                  {p.area} · {p.openHours}
+                  {reserved > 0 ? ` · ${reserved} reserved for pickup` : ''}
                 </span>
               </div>
-              <button
-                className="btn btn-warm"
-                disabled={busy !== null}
-                onClick={() =>
-                  act(
-                    claim.claimId,
-                    () => client.reroute(claim.volunteerId, claim.claimId, t.shelterId, t.requestId),
-                    `Attached ${plural(claim.surplus, claim.itemLabel.toLowerCase())} to ${t.shelterName}. Deliver when you arrive.`,
-                  )
-                }
-              >
-                {busy === claim.claimId ? 'Saving…' : `Attach to ${t.shelterName}`}
-              </button>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <p className="hint">No open shelter needs this many {claim.itemLabel.toLowerCase()} right now. You can return them to {claim.pointName}.</p>
-      )}
-      <div className="card-actions">
-        <button
-          className="btn btn-ghost"
-          disabled={busy !== null}
-          onClick={() =>
-            act(
-              claim.claimId,
-              () => client.returnToPoint(claim.volunteerId, claim.claimId),
-              `Returned ${plural(claim.surplus, claim.itemLabel.toLowerCase())} to ${claim.pointName}.`,
-            )
-          }
-        >
-          Return to {claim.pointName}
-        </button>
+              {rows.length === 0 ? (
+                <p className="note mt-8">Nothing on the shelf right now.</p>
+              ) : (
+                <div className="list">
+                  {rows.map((s) => (
+                    <div key={s.sku} className="stock-line">
+                      <div>
+                        <strong>{itemOption(s.sku)?.short ?? s.sku}</strong>
+                        <span className="sm">
+                          {s.reserved > 0 ? `${s.reserved} reserved for pickup` : `logged ${timeAgo(s.updatedAt, clock)}`}
+                        </span>
+                      </div>
+                      <div className="stock-nums">
+                        <b>{s.available}</b>
+                        <span>free</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </article>
+          );
+        })}
       </div>
-    </article>
+      <p className="foot">Pickups reserve stock from the point nearest the shelter; a lease lapses automatically after 45 minutes.</p>
+    </div>
   );
 }

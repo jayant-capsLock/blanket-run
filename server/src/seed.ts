@@ -44,6 +44,7 @@ export async function seedDemo(store: Store, now: number): Promise<void> {
       lat: 28.6675,
       lng: 77.228,
     },
+    { userId: 'org_nisha', role: 'organiser', name: 'Nisha Rao', phone: '+91 98xxx 04001', languagePref: 'en' },
   ];
 
   const points: PointRow[] = [

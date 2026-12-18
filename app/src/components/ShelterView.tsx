@@ -1,78 +1,88 @@
 import { useState } from 'react';
 import { client } from '../api';
 import {
-  ITEM_OPTIONS,
-  formatClock,
   formatCountdown,
   formatNeededBy,
   plural,
-  skuOf,
   timeAgo,
 } from '../format';
-import type { Bootstrap, ClaimDTO, RequestDTO } from '../types';
+import type { Category, ClaimDTO, RequestDTO } from '../types';
 import type { ViewProps } from './props';
-import { EmptyState, Icon, NeedBar, Pill, Sheet } from './ui';
+import { Badge, EmptyState, Icon, Sheet, Stepper, Track } from './ui';
 
 const HOUR = 3_600_000;
 
-export function ShelterView({ data, userId, clock, refresh, notify, goTab, tab }: ViewProps & { tab: string }) {
-  if (tab === 'pickups') return <ShelterPickups data={data} userId={userId} clock={clock} refresh={refresh} notify={notify} goTab={goTab} />;
-  return <ShelterRequests data={data} userId={userId} clock={clock} refresh={refresh} notify={notify} goTab={goTab} />;
+const CATS: { id: Category; label: string }[] = [
+  { id: 'BLANKET', label: 'Blankets' },
+  { id: 'JACKET', label: 'Jackets' },
+  { id: 'CAP', label: 'Caps' },
+  { id: 'SOCKS', label: 'Socks' },
+];
+
+const SOON = [
+  { label: 'Tonight', ms: 3 * HOUR },
+  { label: 'Tomorrow', ms: 12 * HOUR },
+  { label: 'This week', ms: 3 * 24 * HOUR },
+];
+
+const SIZES: { id: 'adult' | 'child'; label: string }[] = [
+  { id: 'adult', label: 'Adults' },
+  { id: 'child', label: 'Children' },
+];
+
+function neededByText(ts: number): string {
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      weekday: 'short',
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZone: 'Asia/Kolkata',
+    }).format(new Date(ts));
+  } catch {
+    return new Date(ts).toLocaleString();
+  }
 }
 
-function NeededBySelect({ value, onChange }: { value: number; onChange: (v: number) => void }) {
-  const options = [
-    { label: 'Tonight (within 3 hours)', ms: 3 * HOUR },
-    { label: 'Tomorrow morning (12 hours)', ms: 12 * HOUR },
-    { label: 'Within 2 days', ms: 36 * HOUR },
-  ];
-  const active = options.find((o) => Math.abs(value - o.ms) < 1000) ?? options[0];
-  return (
-    <div className="segmented">
-      {options.map((o) => (
-        <button
-          type="button"
-          key={o.ms}
-          className={active.ms === o.ms ? 'is-active' : ''}
-          onClick={() => onChange(o.ms)}
-        >
-          {o.label.split(' (')[0]}
-        </button>
-      ))}
-    </div>
-  );
+export function ShelterView({ data, userId, clock, refresh, notify, tab }: ViewProps & { tab: string }) {
+  if (tab === 'arrivals') return <ShelterArrivals data={data} userId={userId} clock={clock} refresh={refresh} notify={notify} />;
+  if (tab === 'history') return <ShelterHistory data={data} clock={clock} />;
+  return <ShelterRequests data={data} userId={userId} clock={clock} refresh={refresh} notify={notify} />;
 }
 
-function ShelterRequests({ data, userId, clock, refresh, notify }: ViewProps) {
+/* ------------------------------- Requests -------------------------------- */
+
+type ShelterBaseProps = Pick<ViewProps, 'data' | 'userId' | 'clock' | 'refresh' | 'notify'>;
+
+function ShelterRequests({ data, userId, clock, refresh, notify }: ShelterBaseProps) {
   const myShelterId = data.me.shelterId ?? '';
-  const mine = data.requests
-    .filter((r) => r.shelterId === myShelterId)
-    .sort((a, b) => {
-      const rank = (r: RequestDTO) => (r.status === 'OPEN' ? 0 : 1);
-      return rank(a) - rank(b) || b.score - a.score || b.updatedAt - a.updatedAt;
-    });
+  const mine = data.requests.filter((r) => r.shelterId === myShelterId);
+  const open = mine
+    .filter((r) => r.status === 'OPEN')
+    .sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt);
+  const closedCount = mine.length - open.length;
 
-  const [showNew, setShowNew] = useState(false);
-  const [itemIdx, setItemIdx] = useState(0);
+  const [cat, setCat] = useState<Category>('BLANKET');
+  const [size, setSize] = useState<'adult' | 'child'>('adult');
   const [qty, setQty] = useState(10);
   const [urgency, setUrgency] = useState<'urgent' | 'normal'>('urgent');
-  const [neededIn, setNeededIn] = useState(3 * HOUR);
+  const [soonMs, setSoonMs] = useState(SOON[0]!.ms);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
 
+  const sized = cat === 'BLANKET' || cat === 'JACKET';
+  const effSize = sized ? size : 'free';
+
   async function create() {
-    const opt = ITEM_OPTIONS[itemIdx];
     setBusy('new');
     try {
       await client.createRequest(userId, {
-        category: opt.category,
-        size: opt.size,
+        category: cat,
+        size: effSize,
         qtyNeeded: qty,
         urgency,
-        neededBy: clock + neededIn,
+        neededBy: clock + soonMs,
         ...(note.trim() ? { note: note.trim() } : {}),
       });
-      setShowNew(false);
       setNote('');
       setQty(10);
       notify('Request posted. Volunteers can now claim pickups for it.', 'good');
@@ -85,86 +95,153 @@ function ShelterRequests({ data, userId, clock, refresh, notify }: ViewProps) {
   }
 
   return (
-    <div className="stack">
-      <section className="board-head">
+    <div>
+      <h1>Requests</h1>
+      <p className="sub">{data.me.shelterName ?? 'Your shelter'} · tell volunteers what tonight needs.</p>
+
+      <section className="panel">
         <div>
-          <p className="eyebrow">{data.me.shelterName ?? 'Shelter'} · {data.me.name}</p>
-          <h2 className="display">Tell volunteers what tonight needs</h2>
+          <div className="lbl" id="need-type-lbl">
+            What do you need?
+          </div>
+          <div className="seg four" role="radiogroup" aria-labelledby="need-type-lbl">
+            {CATS.map((c) => (
+              <button
+                type="button"
+                role="radio"
+                aria-checked={cat === c.id}
+                key={c.id}
+                className={`opt${cat === c.id ? ' on' : ''}`}
+                onClick={() => setCat(c.id)}
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
+          {sized ? (
+            <div className="seg" role="radiogroup" aria-label="Size">
+              {SIZES.map((s) => (
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={size === s.id}
+                  key={s.id}
+                  className={`opt${size === s.id ? ' on' : ''}`}
+                  onClick={() => setSize(s.id)}
+                >
+                  {size === s.id ? <Icon name="check" /> : null}
+                  {s.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
-        <button className="btn btn-warm" onClick={() => setShowNew(true)}>
-          + New request
+
+        <div className="row between">
+          <div>
+            <div className="lbl">How many?</div>
+            <p className="note">Up to 500 per request.</p>
+          </div>
+          <Stepper value={qty} min={1} max={500} onChange={setQty} label="items" />
+        </div>
+
+        <div>
+          <div className="lbl" id="need-soon-lbl">
+            How soon?
+          </div>
+          <div className="seg" role="radiogroup" aria-labelledby="need-soon-lbl">
+            {SOON.map((s) => (
+              <button
+                type="button"
+                role="radio"
+                aria-checked={soonMs === s.ms}
+                key={s.label}
+                className={`opt${soonMs === s.ms ? ' on' : ''}`}
+                onClick={() => setSoonMs(s.ms)}
+              >
+                {soonMs === s.ms ? <Icon name="check" /> : null}
+                {s.label}
+              </button>
+            ))}
+          </div>
+          <p className="note mt-8">Needed by {neededByText(clock + soonMs)}.</p>
+        </div>
+
+        <div>
+          <div className="lbl" id="need-pri-lbl">
+            Priority
+          </div>
+          <div className="seg" role="radiogroup" aria-labelledby="need-pri-lbl">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={urgency === 'urgent'}
+              className={`opt${urgency === 'urgent' ? ' on' : ''}`}
+              onClick={() => setUrgency('urgent')}
+            >
+              {urgency === 'urgent' ? <Icon name="check" /> : null}
+              Urgent
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={urgency === 'normal'}
+              className={`opt${urgency === 'normal' ? ' on' : ''}`}
+              onClick={() => setUrgency('normal')}
+            >
+              {urgency === 'normal' ? <Icon name="check" /> : null}
+              Normal
+            </button>
+          </div>
+        </div>
+
+        <label className="field">
+          <span className="lbl">Note for volunteers (optional)</span>
+          <textarea
+            className="inp"
+            rows={2}
+            maxLength={180}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="e.g. Elderly men on the first floor; blankets before midnight."
+          />
+        </label>
+
+        <button type="button" className="btn primary" disabled={busy === 'new'} onClick={create}>
+          {busy === 'new' ? 'Posting…' : 'Post request'}
         </button>
       </section>
 
-      {mine.length === 0 ? (
-        <EmptyState icon="home" title="No requests yet" hint="Post what your shelter needs tonight — blankets, jackets, caps or socks." />
+      <h2 className="sec">Open requests</h2>
+      {open.length === 0 ? (
+        <div className="mt-12">
+          <EmptyState
+            icon="list"
+            title="No open requests"
+            hint="Post what you need above — volunteers see it on their board straight away."
+          />
+        </div>
       ) : (
         <div className="stack">
-          {mine.map((r) => (
-            <ShelterRequestCard key={r.requestId} request={r} userId={userId} clock={clock} refresh={refresh} notify={notify} busy={busy} setBusy={setBusy} />
+          {open.map((r) => (
+            <ShelterRequestCard
+              key={r.requestId}
+              request={r}
+              userId={userId}
+              clock={clock}
+              refresh={refresh}
+              notify={notify}
+              busy={busy}
+              setBusy={setBusy}
+            />
           ))}
         </div>
       )}
-
-      <Sheet
-        open={showNew}
-        onClose={() => setShowNew(false)}
-        title={
-          <span className="sheet-title">
-            <span className="good-badge">
-              <Icon name="home" size={18} />
-            </span>
-            Post a request
-          </span>
-        }
-      >
-        <div className="form-grid">
-          <label className="field">
-            <span>What do you need?</span>
-            <select value={itemIdx} onChange={(e) => setItemIdx(Number(e.target.value))}>
-              {ITEM_OPTIONS.map((o, i) => (
-                <option key={skuOf(o.category, o.size)} value={i}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            <span>How many?</span>
-            <div className="stepper wide">
-              <button className="step-btn" type="button" onClick={() => setQty((q) => Math.max(1, q - 1))} aria-label="Less">
-                −
-              </button>
-              <output>{qty}</output>
-              <button className="step-btn" type="button" onClick={() => setQty((q) => Math.min(100, q + 1))} aria-label="More">
-                +
-              </button>
-            </div>
-          </label>
-          <div className="field">
-            <span>How soon?</span>
-            <NeededBySelect value={neededIn} onChange={setNeededIn} />
-          </div>
-          <div className="field">
-            <span>Priority</span>
-            <div className="segmented">
-              <button type="button" className={urgency === 'urgent' ? 'is-active is-urgent' : ''} onClick={() => setUrgency('urgent')}>
-                Urgent
-              </button>
-              <button type="button" className={urgency === 'normal' ? 'is-active' : ''} onClick={() => setUrgency('normal')}>
-                Normal
-              </button>
-            </div>
-          </div>
-          <label className="field">
-            <span>Note for volunteers (optional)</span>
-            <textarea rows={2} maxLength={180} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Elderly men on the first floor; blankets before midnight." />
-          </label>
-          <button className="btn btn-warm btn-lg" disabled={busy === 'new'} onClick={create}>
-            {busy === 'new' ? 'Posting…' : `Post ${plural(qty, ITEM_OPTIONS[itemIdx].short.toLowerCase())}`}
-          </button>
-        </div>
-      </Sheet>
+      {closedCount > 0 ? (
+        <p className="foot">
+          {plural(closedCount, 'closed requests')} in History, with what was delivered or released.
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -189,6 +266,9 @@ function ShelterRequestCard({
   const [qtyDraft, setQtyDraft] = useState<number | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const draft = qtyDraft ?? r.qtyNeeded;
+  const item = r.itemLabel.toLowerCase();
+  const coveredPct = r.qtyNeeded > 0 ? ((r.delivered + r.committed) / r.qtyNeeded) * 100 : 0;
+  const overdue = r.neededBy < clock && r.remaining > 0;
 
   async function save(patch: { qtyNeeded?: number; urgency?: 'urgent' | 'normal' }, key: string) {
     setBusy(key);
@@ -196,7 +276,9 @@ function ShelterRequestCard({
       const res = await client.editRequest(userId, r.requestId, { shelterId: r.shelterId, ...patch });
       const parts: string[] = [];
       if (res.surplusClaimIds.length > 0) {
-        parts.push(`a volunteer already carrying ${res.surplusClaimIds.length > 1 ? 'extras' : 'extra'} can now re-route the surplus to another shelter`);
+        parts.push(
+          `a volunteer already carrying ${res.surplusClaimIds.length > 1 ? 'extras' : 'extra'} can now re-route the surplus to another shelter`,
+        );
       }
       if (res.affectedClaimIds.length > 0) {
         parts.push(`${res.affectedClaimIds.length} pickup${res.affectedClaimIds.length === 1 ? '' : 's'} adjusted automatically`);
@@ -232,121 +314,90 @@ function ShelterRequestCard({
     }
   }
 
-  const isClosed = r.status === 'CANCELLED';
-  const isFulfilled = r.status === 'FULFILLED';
-
   return (
-    <article className={`card request-card ${r.urgency === 'urgent' && !isClosed && !isFulfilled ? 'is-urgent' : ''} ${isClosed ? 'is-cancelled' : ''}`}>
-      <div className="request-top">
-        <div className="request-main">
-          <div className="row wrap gap-6">
-            {isClosed ? (
-              <Pill tone="muted">Cancelled</Pill>
-            ) : isFulfilled ? (
-              <Pill tone="good" icon="check">
-                Fulfilled
-              </Pill>
-            ) : r.urgency === 'urgent' ? (
-              <Pill tone="hot" icon="flame">
-                Urgent
-              </Pill>
-            ) : (
-              <Pill tone="cool">Normal</Pill>
-            )}
-            <Pill tone="muted" icon="clock">
-              {isClosed ? `closed ${timeAgo(r.updatedAt, clock)}` : formatNeededBy(r.neededBy, clock)}
-            </Pill>
-            {!isClosed ? <span className="muted small">waited {r.parts.hoursWaiting < 1 ? `${Math.round(r.parts.hoursWaiting * 60)}m` : `${r.parts.hoursWaiting}h`}</span> : null}
-          </div>
-          <h3>
-            {plural(r.qtyNeeded, r.itemLabel.toLowerCase())}
-            {!isClosed ? <span className="muted"> · {r.delivered} delivered · {r.committed} on the way · {r.remaining} open</span> : null}
-          </h3>
-          {r.note ? <p className="note">“{r.note}”</p> : null}
+    <article className="card">
+      <div className="row between">
+        <Badge tone={r.urgency === 'urgent' ? 'hot' : 'grey'}>{r.urgency === 'urgent' ? 'Urgent' : 'Normal'}</Badge>
+        <span className={`by${overdue ? ' warn' : ''}`}>
+          <Icon name="clock" size={16} />
+          {formatNeededBy(r.neededBy, clock)}
+        </span>
+      </div>
+      <h3>{plural(r.qtyNeeded, item)}</h3>
+      {r.note ? <p className="note">“{r.note}”</p> : null}
+
+      <Track
+        pct={coveredPct}
+        warn={r.urgency === 'urgent' && r.remaining > 0}
+        label={`${r.delivered + r.committed} of ${r.qtyNeeded} covered`}
+      />
+      <p className="bar-sub">
+        <b className="ink">{r.delivered}</b> delivered · <b className="ink">{r.committed}</b> on the way ·{' '}
+        <b className="ink">{r.remaining}</b> still open · score {r.score}/100
+      </p>
+
+      <div className="row between mt-12">
+        <div>
+          <div className="lbl">Change how many you need</div>
+          <p className="note">
+            {r.committed + r.delivered > 0
+              ? `${r.committed + r.delivered} already covered — pickups adjust themselves.`
+              : `Waited ${r.parts.hoursWaiting < 1 ? `${Math.round(r.parts.hoursWaiting * 60)}m` : `${r.parts.hoursWaiting}h`} so far.`}
+          </p>
         </div>
-        {!isClosed && !isFulfilled ? <span className="score-chip">score {r.score}</span> : null}
+        <Stepper value={draft} min={1} max={500} onChange={setQtyDraft} label={item} disabled={busy !== null} />
       </div>
 
-      {!isClosed ? (
-        <div className="progress-row">
-          <NeedBar delivered={r.delivered} committed={r.committed} needed={r.qtyNeeded} />
-        </div>
+      {draft !== r.qtyNeeded ? (
+        <button
+          type="button"
+          className="btn primary sm"
+          disabled={busy !== null}
+          onClick={() => save({ qtyNeeded: draft }, `${r.requestId}:qty`)}
+        >
+          {busy === `${r.requestId}:qty` ? 'Saving…' : `Save new need of ${draft}`}
+        </button>
       ) : null}
 
-      {!isClosed ? (
-        <div className="editor-row">
-          <div className="field-inline">
-            <span className="fact-label">Need</span>
-            <div className="stepper">
-              <button className="step-btn" type="button" disabled={draft <= 1} onClick={() => setQtyDraft(Math.max(1, draft - 1))} aria-label="Less">
-                −
-              </button>
-              <output>{draft}</output>
-              <button className="step-btn" type="button" disabled={draft >= 100} onClick={() => setQtyDraft(Math.min(100, draft + 1))} aria-label="More">
-                +
-              </button>
-            </div>
-            <button
-              className="btn btn-primary btn-sm"
-              disabled={draft === r.qtyNeeded || busy !== null}
-              onClick={() => save({ qtyNeeded: draft }, `${r.requestId}:qty`)}
-            >
-              {busy === `${r.requestId}:qty` ? 'Saving…' : draft === r.qtyNeeded ? 'Saved' : `Save ${draft}`}
-            </button>
-          </div>
-          <div className="editor-actions">
-            {r.urgency === 'urgent' ? (
-              <button
-                className="btn btn-ghost btn-sm"
-                disabled={busy !== null}
-                onClick={() => save({ urgency: 'normal' }, `${r.requestId}:urg`)}
-              >
-                Mark normal
-              </button>
-            ) : (
-              <button
-                className="btn btn-ghost btn-sm"
-                disabled={busy !== null}
-                onClick={() => save({ urgency: 'urgent' }, `${r.requestId}:urg`)}
-              >
-                <Icon name="flame" size={14} /> Mark urgent
-              </button>
-            )}
-            {r.status === 'OPEN' ? (
-              <button className="btn btn-danger-ghost btn-sm" disabled={busy !== null} onClick={() => setConfirmCancel(true)}>
-                Cancel request
-              </button>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
+      <div className="btn-row">
+        {r.urgency === 'urgent' ? (
+          <button
+            type="button"
+            className="btn ghost sm"
+            disabled={busy !== null}
+            onClick={() => save({ urgency: 'normal' }, `${r.requestId}:urg`)}
+          >
+            Mark normal
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn outline sm"
+            disabled={busy !== null}
+            onClick={() => save({ urgency: 'urgent' }, `${r.requestId}:urg`)}
+          >
+            <Icon name="alert" /> Mark urgent
+          </button>
+        )}
+        <button type="button" className="btn danger sm" disabled={busy !== null} onClick={() => setConfirmCancel(true)}>
+          Cancel request
+        </button>
+      </div>
 
-      <Sheet
-        open={confirmCancel}
-        onClose={() => setConfirmCancel(false)}
-        tone="warn"
-        title={
-          <span className="sheet-title">
-            <span className="warn-badge">
-              <Icon name="alert" size={18} />
-            </span>
-            Cancel this request?
-          </span>
-        }
-      >
-        <p className="conflict-message">
-          {plural(r.qtyNeeded, r.itemLabel.toLowerCase())} for {dataShelterName(r)} will be withdrawn.
+      <Sheet open={confirmCancel} onClose={() => setConfirmCancel(false)} tone="warn" title="Cancel this request?">
+        <p className="lead">
+          {plural(r.qtyNeeded, item)} for {r.shelterName} will be withdrawn.
         </p>
-        <ul className="plain-list">
+        <ul className="bullets">
           <li>Pickups claimed but not yet collected are released back to the collection point and the board.</li>
           <li>Items a volunteer is already carrying become surplus they can hand to another shelter.</li>
           {r.delivered > 0 ? <li>{r.delivered} already delivered stay recorded.</li> : null}
         </ul>
-        <div className="sheet-actions">
-          <button className="btn btn-ghost" onClick={() => setConfirmCancel(false)}>
+        <div className="btn-row">
+          <button type="button" className="btn ghost" onClick={() => setConfirmCancel(false)}>
             Keep request
           </button>
-          <button className="btn btn-danger" disabled={busy !== null} onClick={cancel}>
+          <button type="button" className="btn danger-solid" disabled={busy !== null} onClick={cancel}>
             {busy === `${r.requestId}:cancel` ? 'Cancelling…' : 'Yes, cancel request'}
           </button>
         </div>
@@ -355,24 +406,23 @@ function ShelterRequestCard({
   );
 }
 
-function dataShelterName(r: RequestDTO): string {
-  return r.shelterName;
+/* ------------------------------- Arrivals -------------------------------- */
+
+function claimBadge(c: ClaimDTO): { text: string; tone: 'hot' | 'green' | 'grey' } {
+  if (c.status === 'CLAIMED') return { text: 'Reserved', tone: 'grey' };
+  if (c.status === 'COLLECTED') return { text: 'On the way', tone: 'green' };
+  if (c.status === 'DELIVERED') return { text: 'Confirm receipt', tone: 'hot' };
+  if (c.status === 'CONFIRMED') return { text: 'Confirmed', tone: 'green' };
+  if (c.releaseReason === 'EXPIRED') return { text: 'Lease expired', tone: 'grey' };
+  if (c.releaseReason === 'RETURNED_TO_POINT') return { text: 'Returned to point', tone: 'grey' };
+  return { text: 'Released', tone: 'grey' };
 }
 
-function shelterClaimTone(c: ClaimDTO): { text: string; tone: 'hot' | 'warm' | 'good' | 'cool' | 'muted' } {
-  if (c.status === 'CLAIMED') return { text: 'Claimed · not collected yet', tone: 'warm' };
-  if (c.status === 'COLLECTED') return { text: 'Collected · on the way', tone: 'cool' };
-  if (c.status === 'DELIVERED') return { text: 'Delivered · confirm receipt', tone: 'warm' };
-  if (c.status === 'CONFIRMED') return { text: 'Confirmed', tone: 'good' };
-  return { text: `Released${c.releaseReason ? ` · ${c.releaseReason.replaceAll('_', ' ').toLowerCase()}` : ''}`, tone: 'muted' };
-}
-
-function ShelterPickups({ data, userId, clock, refresh, notify }: ViewProps) {
+function ShelterArrivals({ data, userId, clock, refresh, notify }: ShelterBaseProps) {
   const myShelterId = data.me.shelterId ?? '';
   const mine = data.claims.filter((c) => c.shelterId === myShelterId && !c.isSurplus);
   const toConfirm = mine.filter((c) => c.status === 'DELIVERED');
   const onTheWay = mine.filter((c) => c.status === 'CLAIMED' || c.status === 'COLLECTED');
-  const history = mine.filter((c) => c.status === 'CONFIRMED' || c.status === 'RELEASED');
   const [busy, setBusy] = useState<string | null>(null);
 
   async function confirm(c: ClaimDTO) {
@@ -390,93 +440,182 @@ function ShelterPickups({ data, userId, clock, refresh, notify }: ViewProps) {
   }
 
   return (
-    <div className="stack">
-      <section className="board-head">
-        <div>
-          <p className="eyebrow">Incoming pickups</p>
-          <h2 className="display">Confirm what actually arrived</h2>
-        </div>
-      </section>
+    <div>
+      <h1>Arrivals</h1>
+      <p className="sub">{data.me.shelterName ?? 'Your shelter'} · confirm what actually arrived.</p>
 
       {toConfirm.length === 0 && onTheWay.length === 0 ? (
-        <EmptyState icon="truck" title="No pickups promised yet" hint="When a volunteer claims a pickup for your request, it appears here." />
+        <div className="mt-16">
+          <EmptyState
+            icon="truck"
+            title="No pickups promised yet"
+            hint="When a volunteer claims a pickup for one of your requests, it shows up here."
+          />
+        </div>
       ) : null}
 
-      {toConfirm.map((c) => (
-        <article key={c.claimId} className="card pickup-card confirm-card">
-          <div className="pickup-head">
-            <div>
-              <Pill tone="warm" icon="box">
-                Delivered · confirm receipt
-              </Pill>
-              <h3>
-                {plural(c.qtyForRequest, c.itemLabel.toLowerCase())} from {c.volunteerName}
-              </h3>
-              <p className="muted">
-                Pickup at {c.pointName} · marked delivered {timeAgo(c.deliveredAt ?? c.updatedAt, clock)}
-              </p>
-            </div>
-            <button className="btn btn-warm" disabled={busy !== null} onClick={() => confirm(c)}>
-              {busy === c.claimId ? 'Confirming…' : 'Confirm receipt'}
-            </button>
-          </div>
-        </article>
-      ))}
+      {toConfirm.length > 0 ? (
+        <div className="stack">
+          {toConfirm.map((c) => {
+            const item = c.itemLabel.toLowerCase();
+            const badge = claimBadge(c);
+            return (
+              <article key={c.claimId} className="card feature">
+                <div className="row between">
+                  <Badge tone={badge.tone}>{badge.text}</Badge>
+                  <span className="by">
+                    <Icon name="clock" size={16} />
+                    {timeAgo(c.deliveredAt ?? c.updatedAt, clock)}
+                  </span>
+                </div>
+                <h3>
+                  {plural(c.qtyForRequest || c.qty, item)} from {c.volunteerName}
+                </h3>
+                <div className="meta">
+                  <Icon name="pin" size={16} />
+                  <span>
+                    Picked up from <b>{c.pointName}</b>
+                  </span>
+                </div>
+                <div className="meta">
+                  <Icon name="home" size={16} />
+                  <span>
+                    Marked delivered by <b>{c.volunteerName}</b>
+                    {c.surplus > 0 ? ` · ${c.surplus} extra re-routed elsewhere` : ''}
+                  </span>
+                </div>
+                <button type="button" className="btn primary" disabled={busy !== null} onClick={() => confirm(c)}>
+                  {busy === c.claimId ? 'Confirming…' : 'Confirm receipt'}
+                </button>
+              </article>
+            );
+          })}
+        </div>
+      ) : null}
 
       {onTheWay.length > 0 ? (
-        <section className="card soft">
-          <h3 className="section-title">On the way</h3>
-          <div className="mini-list">
-            {onTheWay.map((c) => {
-              const st = shelterClaimTone(c);
-              return (
-                <div key={c.claimId} className="mini-row">
-                  <div className="mini-row-text">
-                    <strong>
-                      {plural(c.qtyForRequest, c.itemLabel.toLowerCase())} · {c.volunteerName}
-                    </strong>
-                    <span className="muted">
-                      {st.text}
-                      {c.status === 'CLAIMED' ? ` · lease ${formatCountdown(Math.max(0, c.expiresAt - clock))} · ${c.pointName}` : ` · collected ${timeAgo(c.collectedAt ?? c.updatedAt, clock)}`}
-                    </span>
+        <>
+          <h2 className="sec">On the way</h2>
+          <div className="card flat mt-12">
+            <div className="list">
+              {onTheWay.map((c) => {
+                const item = c.itemLabel.toLowerCase();
+                const badge = claimBadge(c);
+                return (
+                  <div key={c.claimId} className="list-row">
+                    <div className="lr-main">
+                      <strong>
+                        {plural(c.qtyForRequest, item)} · {c.volunteerName}
+                      </strong>
+                      <span className="lr-sub">
+                        {c.status === 'CLAIMED'
+                          ? `Claimed from ${c.pointName} · lease ${formatCountdown(Math.max(0, c.expiresAt - clock))} left`
+                          : `Collected ${timeAgo(c.collectedAt ?? c.updatedAt, clock)} · from ${c.pointName}`}
+                      </span>
+                    </div>
+                    <Badge tone={badge.tone}>{badge.text}</Badge>
                   </div>
-                  <Pill tone={st.tone}>{c.status === 'CLAIMED' ? 'Claimed' : 'On the way'}</Pill>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
-        </section>
+        </>
       ) : null}
 
-      {history.length > 0 ? (
-        <section className="card soft">
-          <h3 className="section-title">Recent</h3>
-          <div className="mini-list">
-            {history.map((c) => {
-              const st = shelterClaimTone(c);
-              return (
-                <div key={c.claimId} className="mini-row">
-                  <div className="mini-row-text">
-                    <strong>
-                      {plural(c.qtyForRequest || c.qty, c.itemLabel.toLowerCase())} · {c.volunteerName}
-                    </strong>
-                    <span className="muted">
-                      {c.status === 'CONFIRMED'
-                        ? `Confirmed ${timeAgo(c.confirmedAt ?? c.updatedAt, clock)}`
-                        : `Released ${timeAgo(c.releasedAt ?? c.updatedAt, clock)}`}
-                    </span>
-                  </div>
-                  <Pill tone={st.tone}>{st.text}</Pill>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      ) : null}
+      <p className="foot">
+        Confirming receipt marks the pickup delivered on the impact dashboard — it is the last step of the claim → delivered measure.
+      </p>
     </div>
   );
 }
 
-export function _unusedBootstrap(_b: Bootstrap) {
-  /* keep type import used */
+/* -------------------------------- History -------------------------------- */
+
+function ShelterHistory({ data, clock }: { data: ViewProps['data']; clock: number }) {
+  const myShelterId = data.me.shelterId ?? '';
+  const myRequests = data.requests.filter((r) => r.shelterId === myShelterId);
+  const closedRequests = myRequests
+    .filter((r) => r.status !== 'OPEN')
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const mine = data.claims.filter((c) => c.shelterId === myShelterId && !c.isSurplus);
+  const history = mine
+    .filter((c) => c.status === 'CONFIRMED' || c.status === 'RELEASED')
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+
+  return (
+    <div>
+      <h1>History</h1>
+      <p className="sub">{data.me.shelterName ?? 'Your shelter'} · closed requests and confirmed deliveries.</p>
+
+      <h2 className="sec">Closed requests</h2>
+      {closedRequests.length === 0 ? (
+        <div className="mt-12">
+          <EmptyState icon="list" title="Nothing closed yet" hint="Fulfilled and cancelled requests will be kept here." />
+        </div>
+      ) : (
+        <div className="stack">
+          {closedRequests.map((r) => {
+            const item = r.itemLabel.toLowerCase();
+            const cancelled = r.status === 'CANCELLED';
+            return (
+              <article key={r.requestId} className={`card${cancelled ? ' done' : ''}`}>
+                <div className="row between">
+                  <Badge tone={cancelled ? 'grey' : 'green'} icon={cancelled ? undefined : 'check'}>
+                    {cancelled ? 'Cancelled' : 'Fulfilled'}
+                  </Badge>
+                  <span className="by">
+                    <Icon name="clock" size={16} />
+                    {timeAgo(r.updatedAt, clock)}
+                  </span>
+                </div>
+                <h3>{plural(r.qtyNeeded, item)}</h3>
+                <div className="meta">
+                  <Icon name={cancelled ? 'x' : 'check'} size={16} />
+                  <span>
+                    {cancelled
+                      ? `${r.delivered} delivered before it was withdrawn.`
+                      : `All ${r.qtyNeeded} delivered and confirmed by the shelter.`}
+                  </span>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      <h2 className="sec">Pickups</h2>
+      {history.length === 0 ? (
+        <div className="mt-12">
+          <EmptyState icon="clock" title="No finished pickups yet" hint="Confirmed and released pickups appear here." />
+        </div>
+      ) : (
+        <div className="card flat mt-12">
+          <div className="list">
+            {history.map((c) => {
+              const badge = claimBadge(c);
+              const item = c.itemLabel.toLowerCase();
+              return (
+                <div key={c.claimId} className="list-row">
+                  <div className="lr-main">
+                    <strong>
+                      {plural(c.qtyForRequest || c.qty, item)} · {c.volunteerName}
+                    </strong>
+                    <span className="lr-sub">
+                      {c.status === 'CONFIRMED'
+                        ? `Confirmed ${timeAgo(c.confirmedAt ?? c.updatedAt, clock)} · from ${c.pointName}`
+                        : `Released ${timeAgo(c.releasedAt ?? c.updatedAt, clock)}${
+                            c.releaseReason ? ` · ${c.releaseReason.replaceAll('_', ' ').toLowerCase()}` : ''
+                          }`}
+                    </span>
+                  </div>
+                  <Badge tone={badge.tone}>{badge.text}</Badge>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      <p className="foot">History keeps every pickup the shelter confirmed or that lapsed back to the board.</p>
+    </div>
+  );
 }

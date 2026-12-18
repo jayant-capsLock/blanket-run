@@ -4,7 +4,7 @@
 
 Built for **WeMakeDevs × AWS Winter Hacks 2026** (Dec 17–20, 2026) by team **Jae**.
 
-![Volunteer board deciding which shelter needs warmth first](docs/screenshots/conflict-sheet.jpg)
+![Volunteer open pickups board, phone-width layout](docs/screenshots/pickups-board.jpg)
 
 ---
 
@@ -20,30 +20,47 @@ Blanket Run is the shared board those three people look at. Every claim moves st
 
 ## What it does
 
-| Role | What they do in the app |
-| --- | --- |
-| **Volunteer** (Aarav, Aarti, Kabir) | See shelter requests ranked by a transparent cold-night urgency score, pick a donation point, claim exact quantities (45-minute lease), collect, deliver, re-route a surplus that the shelter no longer needs, or return it to the point. |
-| **Shelter coordinator** (Sister Anjali, Farah, Dev) | Post what tonight needs, edit quantity/urgency/needed-by, cancel, and confirm receipt so a delivery counts as impact. |
-| **Point keeper** (Meera, Rohan, Imran) | See free vs. reserved stock at their point and log donor drop-offs. |
-| **Donor** (no account) | Walks up to a point; the keeper logs the drop-off in seconds. |
+| Role | Tabs in the app | What they do |
+| --- | --- | --- |
+| **Volunteer** (Aarav, Aarti, Kabir) | Pickups · My claims · Stock | See shelter requests ranked by a transparent cold-night urgency score, pick a donation point, claim exact quantities (45-minute lease), check the pickup → shelter **route map** (preview + *Your route* sheet with stops and an Open in Google Maps link), collect, deliver, re-route a surplus that the shelter no longer needs, or return it to the point. |
+| **Shelter coordinator** (Dev, Farah, Sister Anjali) | Requests · Arrivals · History | Post what tonight needs, edit quantity/urgency/needed-by, cancel, and confirm receipt in **Arrivals** so a delivery counts as impact. |
+| **Point keeper** (Meera, Rohan, Imran) | Intake · Handovers · Stock | Count donor drop-offs on steppers in **Intake**, watch reserved pickups in **Handovers**, and see free vs. reserved stock in **Stock**. |
+| **Organiser** (Nisha) | Overview · Shelters · Volunteers | Read-only picture of the whole night: delivered/median/unmet tiles, most urgent unmet requests, the pickup pipeline, live activity, shelter-by-shelter need and volunteer activity. |
+| **Donor** (no account) | — | Walks up to a point; the keeper logs the drop-off in seconds. |
+
+The UI is a light, mobile-first column (430 px) with a fixed bottom tab bar per role, sticky top bar with a live dot and role pill, bottom sheets for claim/confirm actions, and a self-hosted Inter variable font. The role pill opens a **Switch demo user** sheet to jump between the 10 seeded personas and, in local mode, release leases or reset the demo.
 
 Everyone gets the same live board: changes stream to open tabs in real time (SSE locally, Event-table-backed SSE on Lambda), with a 30-second poll as a safety net.
 
 ### The four must-haves
 
-**1. Conflict-safe claiming.** When 25 volunteers tap "Claim" on the last 8 blankets at the same instant, exactly one wins. The 24 losers get a reason, not a generic error:
+**1. Conflict-safe claiming.** When 25 volunteers tap "Claim" on the last 8 blankets at the same instant, exactly one wins. The 24 losers get a reason and a way forward, not a generic error. The claim sheet stays honest while it is open: if someone else covers the request mid-choice, it flips to *"the request moved while you were choosing"* and offers **See next closest pickup** — which asks the server for the conflict and alternatives. The conflict screen reads:
 
-> **Just missed it** — Aarav Sharma just took it — stock and the request moved together.
-> *At this point:* 2 free · *Request:* 0 open of 10 · *Held by:* Aarav Sharma, 8 × collected, lease 44m
-> **Better options right now:** 6 adult blankets for Kashmere Gate Shelter from Kamla Nagar Gurdwara (closest point with all 6) · 4 …
+> **Claim not saved — Just taken**
+> Kabir Singh claimed these 8 adult blankets a moment before you. Nothing changed on your side, and no stock was held for you.
+>
+> **Next closest pickup** — NSS Hostel Room 114 · *Normal* · by 10:25 pm today
+> **6 adult blankets for Kashmere Gate Shelter** · 3 km to shelter
+> Shelter still needs 6 of 6 · 10 free at this point.
+> `[Claim this pickup]` `[Back to all pickups]`
+>
+> Claims are checked and saved together, so only one volunteer can hold a bundle.
 
-![Conflict sheet](docs/screenshots/conflict-sheet.jpg)
+The headline adapts to the failure — stock gone, request covered or cancelled, request shrunk, or both moving together — and alternatives maximise usable quantity per request, then shortest distance, then urgency.
 
-**2. Live updates.** Stock, requests, pickups and the impact feed refresh on every open device within about a second. A shelter cutting a request from 10 to 6 mid-route instantly shows the carrier a surplus card ("4 adult blankets are no longer needed by Paharganj Night Shelter") with two buttons: **Attach to another shelter** or **Return to point**.
+![Conflict screen with reason and next closest pickup](docs/screenshots/conflict.jpg)
+
+**2. Live updates.** Stock, requests, pickups and the activity feed refresh on every open device within about a second; the top-bar dot shows the stream is connected. A shelter cutting a request from 6 to 4 mid-route instantly shows the carrier a surplus card ("2 adult blankets no longer needed by Kashmere Gate Shelter") with two buttons: **Attach to Paharganj Night Shelter** or **Return to [point]**.
 
 ![Mid-route cut creates a surplus card with one-tap reroute](docs/screenshots/mid-route-cut.jpg)
 
-**3. Cold-night urgency score, formula on screen.** Every request is ranked 0–100, and "Why this score?" shows the exact arithmetic:
+**2b. Route map, built from the real coordinates.** Each active pickup in **My claims** shows a map preview of the route from the collection point to the shelter, with straight-line distance and an estimated ride time. Tapping it opens **Your route**: the two stops, the claim's lease or pickup time, a status-driven progress pin (at the point → on the way → arrived), the next action (**Mark collected** / **Mark delivered**) and **Open in Google Maps** for real turn-by-turn directions. The map is a hand-drawn SVG (no tile keys, works offline in the demo); the pin follows the claim's status rather than pretending to know live GPS, and the footnote says so.
+
+![Your route sheet with map, stops and open-in-maps](docs/screenshots/route-sheet.jpg)
+
+![Route progress while carrying the pickup](docs/screenshots/route-on-the-way.jpg)
+
+**3. Cold-night urgency score, formula on screen.** Every request is ranked 0–100, and "why this rank?" expands to the exact arithmetic:
 
 ```
 score = 40 × clamp((20 − forecastLow°C) / 20, 0, 1)   how cold tonight will be
@@ -52,13 +69,19 @@ score = 40 × clamp((20 − forecastLow°C) / 20, 0, 1)   how cold tonight will 
       + 15 × (urgency === 'urgent' ? 1 : 0)            whether the shelter flagged it urgent
 ```
 
-Tonight's low comes live from [Open-Meteo](https://open-meteo.com/) (no API key) per shelter location, cached for an hour; if the network is down the app falls back to a 5 °C estimate and labels it as an estimate rather than inventing a number.
+![Urgency breakdown on a pickup card](docs/screenshots/urgency-breakdown.jpg)
 
-**4. Impact dashboard.** Delivered tonight (confirmed by the shelter), open requests and unmet items, median **claim → delivered** time, the live pipeline (claimed not collected → in transit → awaiting confirmation → confirmed), and a stream of what just happened.
+Tonight's low comes live from [Open-Meteo](https://open-meteo.com/) (no API key) per shelter location, cached for an hour; the board shows it in a forecast chip, and if the network is down the app falls back to a 5 °C estimate labelled as an estimate rather than inventing a number.
 
-![Impact dashboard](docs/screenshots/impact-dashboard.jpg)
+**4. Impact dashboard — the Organiser tabs.** Read-only views of the whole night, built on the same bootstrap data as everyone else:
 
-More screenshots: [shelter requests](docs/screenshots/shelter-requests.jpg) · [my pickups after delivery](docs/screenshots/pickups-delivered.jpg) · [keeper stock](docs/screenshots/keeper-stock.jpg).
+- **Overview** — delivered tonight (confirmed by the shelter), median **claim → delivered** time, unmet requests (with urgent count), a category footnote, **Unmet requests, most urgent first** with progress bars and scores, **Pickups in motion** (Claimed → Collected → Delivered → Confirmed) with active/released/lifetime figures, and a **Live activity** feed of every step.
+- **Shelters** — every shelter grouped with its open, in-motion and closed requests, badge (urgent/open/on the way/covered), and delivered + committed bars against the original ask.
+- **Volunteers** — who is active tonight, who has a pickup in hand, confirmed units, and a per-volunteer list of confirmed pickups, items awaiting confirmation and last move.
+
+![Organiser overview with tonight's metrics, unmet requests, pipeline and live activity](docs/screenshots/organiser-overview.jpg)
+
+More screenshots: [choose a demo user](docs/screenshots/role-switch.jpg) · [claim sheet](docs/screenshots/claim-sheet.jpg) · [my claims with route preview](docs/screenshots/my-claims.jpg) · [shelter requests](docs/screenshots/shelter-requests.jpg) · [shelter arrivals](docs/screenshots/shelter-arrivals.jpg) · [keeper intake](docs/screenshots/keeper-intake.jpg) · [keeper stock](docs/screenshots/keeper-stock.jpg) · [organiser shelters](docs/screenshots/organiser-shelters.jpg) · [organiser volunteers](docs/screenshots/organiser-volunteers.jpg).
 
 ---
 
@@ -66,8 +89,9 @@ More screenshots: [shelter requests](docs/screenshots/shelter-requests.jpg) · [
 
 ```
 ┌──────────────────────────── Browser (React 18 + Vite) ─────────────────────────────┐
-│  Volunteer board · My pickups · Shelter requests · Keeper stock · Impact dashboard  │
-│  EventSource(/api/events) for live refresh   ·   persona picker for the demo        │
+│  Volunteer pickups · Shelter requests/arrivals · Keeper intake · Organiser overview │
+│  Bottom sheets for claim/confirm · role pill to switch persona · 430 px column       │
+│  EventSource(/api/events) for live refresh   ·   self-hosted Inter                   │
 └───────────────────────────────────┬─────────────────────────────────────────────────┘
                                     │  same-origin HTTP + SSE
 ┌───────────────────────────────────▼─────────────────────────────────────────────────┐
@@ -126,10 +150,11 @@ npm run install:all      # server + app + root (concurrently)
 npm run dev              # API http://localhost:8787 · web http://localhost:5173
 ```
 
-Open http://localhost:5173, pick a persona (e.g. **Aarav Sharma**, volunteer) and you're on tonight's board.
+Open http://localhost:5173 and pick a persona (e.g. **Aarav Sharma**, volunteer) — you land on tonight's ranked pickups.
 
-- The API seeds itself on first start with 9 personas, 3 Delhi collection points, stock, and 5 shelter requests. Data is in memory: restart the API (or press **Reset demo data** in the header) to get a clean night.
-- Try the conflict yourself: open two tabs as two volunteers, expand the 10 adult blankets request at Paharganj, choose NSS Hostel Room 114, and hit **Claim 10 adult blankets** in both tabs at nearly the same time. One gets the lease; the other gets the conflict sheet with alternatives. Keep both tabs visible to watch the live updates.
+- The API seeds itself on first start with **10 personas** (3 volunteers, 3 shelter coordinators, 3 collection-point keepers, 1 organiser), 3 Delhi collection points, stock, and 5 shelter requests. Data is in memory: restart the API, or open the role pill → **Switch demo user** → **Reset demo data** (local mode only) to get a clean night.
+- Try the conflict yourself: open two tabs as two volunteers (different personas — each tab keeps its own `localStorage`), both open the **6 adult blankets for Kashmere Gate Shelter** card and the claim sheet, and hit **Claim 6 adult blankets** in both at nearly the same time. One gets the lease; the other's sheet flips to *the request moved while you were choosing* → **See next closest pickup** → *Just taken* with alternatives. Keep both tabs visible to watch the live updates.
+- Switch personas with the role pill in the top bar: **Dev Yadav** (Kashmere Gate Shelter) posts/edits requests and confirms arrivals; **Meera Nair** (NSS Hostel Room 114) counts drop-offs in Intake; **Nisha Rao** (organiser) watches the overview update live.
 - Weather comes from Open-Meteo; set `WEATHER=off` to use the 5 °C estimate (the UI labels which one is in use).
 
 **Single-process production-style run** (server serves the built app too):
@@ -236,7 +261,9 @@ All routes are JSON under `/api`. Auth is a demo stand-in: send `x-user-id: <per
 
 ```
 app/                 React 18 + Vite 6 single-page app (no UI kit; hand-written CSS)
-  src/components/    VolunteerView, ShelterView, KeeperView, ImpactView, shared ui
+  public/fonts/      self-hosted Inter variable font
+  src/styles.css     light mobile-first design system (tokens, cards, sheets, tabs, steppers)
+  src/components/    VolunteerView, ShelterView, KeeperView, OrganiserView, RouteMap, shared ui
 server/
   src/domain/        claims.ts, requests.ts, stock.ts, dashboard.ts, urgency.ts, weather.ts
   src/store.ts       Store interface + LocalStore (DynamoDB-shaped transactions)
@@ -254,7 +281,7 @@ research/            desk research brief + spec review notes (written during the
 
 ## What's deliberately not built yet
 
-Kept out to make the must-haves solid first: real authentication (Cognito), photo intake, WhatsApp share links, an Amazon Location map view, Hindi/Bengali UI, and a Strands-agent dispatcher that suggests which shelter a surplus should go to. The data model already carries `lat`/`lng`/`createdAt` on requests, `languagePref` on users, and an `Events` table, so each is an additive change rather than a rewrite.
+Kept out to make the must-haves solid first: real authentication (Cognito), photo intake, WhatsApp share links, real street-map tiles / turn-by-turn navigation and live volunteer GPS (the route map is a hand-drawn SVG preview driven by the claim's status, built from the seeded coordinates, with an Open in Google Maps link), Hindi/Bengali UI, and a Strands-agent dispatcher that suggests which shelter a surplus should go to. The data model already carries `lat`/`lng`/`createdAt` on requests and points, `languagePref` on users, and an `Events` table, so each is an additive change rather than a rewrite.
 
 ## AI tools used
 
