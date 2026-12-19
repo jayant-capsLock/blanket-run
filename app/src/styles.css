@@ -2426,6 +2426,11 @@ a.btn {
 
 /* Bottom navigation: keep the existing fixed bar, add the gliding pill. */
 .glide.tabs {
+  position: fixed;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  z-index: 35;
   gap: 0;
 }
 
