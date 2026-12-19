@@ -100,11 +100,6 @@ export function AuthScreen({
       return;
     }
     dragRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY, axis: null };
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // Pointer capture is best-effort (synthetic pointers / older browsers).
-    }
   }
 
   function onPointerMove(e: ReactPointerEvent<HTMLDivElement>) {
@@ -115,7 +110,14 @@ export function AuthScreen({
     if (!d.axis) {
       if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
       d.axis = Math.abs(dx) > Math.abs(dy) * 1.15 ? 'x' : 'y';
-      if (d.axis === 'x') setDragging(true);
+      if (d.axis === 'x') {
+        setDragging(true);
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Pointer capture is best-effort (synthetic pointers / older browsers).
+        }
+      }
     }
     if (d.axis !== 'x') return;
     const width = viewportRef.current?.clientWidth ?? 360;
