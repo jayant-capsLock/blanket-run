@@ -108,6 +108,7 @@ export default function App() {
     return new URLSearchParams(window.location.search).get('donate') === '1' ? 'donor' : 'auth';
   });
   const [tab, setTab] = useState<string>('');
+  const [routeFocusId, setRouteFocusId] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuOrigin, setMenuOrigin] = useState<{ x: number; y: number } | null>(null);
   const [editingSetup, setEditingSetup] = useState(false);
@@ -241,13 +242,17 @@ export default function App() {
   const tabs = useMemo(() => (data ? tabsFor(data.me.role, data) : []), [data]);
   useEffect(() => {
     if (tabs.length === 0) return;
-    if (!tabs.some((t) => t.id === tab)) setTab(tabs[0]!.id);
+    if (!tabs.some((t) => t.id === tab)) {
+      setTab(tabs[0]!.id);
+      setRouteFocusId(null);
+    }
   }, [tabs, tab]);
 
   function onAuthed(result: AuthResult) {
     localStorage.setItem(TOKEN_KEY, result.token);
     setAuthToken(result.token);
     setTab('');
+    setRouteFocusId(null);
     setData(null);
     setLoadError(null);
     setEditingSetup(false);
@@ -272,6 +277,7 @@ export default function App() {
     setToken(null);
     setData(null);
     setTab('');
+    setRouteFocusId(null);
     setToasts([]);
     setEditingSetup(false);
     setLoadingBoard(false);
@@ -293,9 +299,14 @@ export default function App() {
     }
   }
 
-  function selectTab(id: string) {
+  function goTab(id: string, focusClaimId?: string) {
+    setRouteFocusId(focusClaimId ?? null);
     setTab(id);
     window.scrollTo(0, 0);
+  }
+
+  function selectTab(id: string) {
+    goTab(id);
   }
 
   async function sweepNow() {
@@ -320,6 +331,7 @@ export default function App() {
       await client.reset();
       notify('Demo board reset to the start of the night. Real accounts and keeper points were kept.', 'good');
       await refresh();
+      setRouteFocusId(null);
       setTab('');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Reset failed', 'bad');
@@ -520,7 +532,8 @@ export default function App() {
               clock={clock}
               refresh={refresh}
               notify={notify}
-              goTab={setTab}
+              goTab={goTab}
+              routeFocusId={routeFocusId}
               tab={activeTab}
             />
           ) : role === 'shelter' ? (
@@ -530,7 +543,7 @@ export default function App() {
               clock={clock}
               refresh={refresh}
               notify={notify}
-              goTab={setTab}
+              goTab={goTab}
               tab={activeTab}
             />
           ) : (
@@ -540,7 +553,7 @@ export default function App() {
               clock={clock}
               refresh={refresh}
               notify={notify}
-              goTab={setTab}
+              goTab={goTab}
               tab={activeTab}
             />
           )}

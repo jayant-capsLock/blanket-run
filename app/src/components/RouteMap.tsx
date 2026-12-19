@@ -36,6 +36,8 @@ const ICONS = {
   you: pinIcon('you'),
 };
 
+export type RoutePinKind = 'pickup' | 'shelter' | 'you';
+
 export function RouteMap({
   from,
   to,
@@ -43,6 +45,8 @@ export function RouteMap({
   progress = 0,
   fix = null,
   fixLabel = 'You · live',
+  fromKind = 'pickup',
+  toKind = 'shelter',
   height = 220,
   interactive = false,
   className,
@@ -55,6 +59,10 @@ export function RouteMap({
   fix?: GeoFix | null;
   /** Label on the live GPS pin; on the volunteer's own map this is "You · live". */
   fixLabel?: string;
+  /** Pin drawn at the route start (a collection point, or the volunteer's GPS position). */
+  fromKind?: RoutePinKind;
+  /** Pin drawn at the route end (a collection point or the shelter). */
+  toKind?: RoutePinKind;
   height?: number;
   interactive?: boolean;
   className?: string;
@@ -188,10 +196,12 @@ export function RouteMap({
       group.addLayer(marker);
     };
 
-    addMarker([from.lat, from.lng], ICONS.pickup, from.label, 'top', [0, -14], 300);
-    addMarker([to.lat, to.lng], ICONS.shelter, to.label, 'bottom', [0, 16], 320);
+    addMarker([from.lat, from.lng], ICONS[fromKind], from.label, 'top', [0, fromKind === 'you' ? -12 : -14], 300);
+    addMarker([to.lat, to.lng], ICONS[toKind], to.label, 'bottom', [0, 16], 320);
 
-    if (fix) {
+    // The standalone live pin is for maps whose route starts at a fixed place (pickup → shelter).
+    // When the route itself starts at "You", the from marker above already is the live position.
+    if (fix && fromKind !== 'you') {
       const accuracy = Number.isFinite(fix.accuracyM) ? fix.accuracyM : 0;
       if (accuracy >= 5 && accuracy <= 300) {
         group.addLayer(
@@ -212,7 +222,7 @@ export function RouteMap({
       const pos = pointOnPath(route.path, effective);
       addMarker(pos, ICONS.you, 'On the way', 'top', [0, -12], 400);
     }
-  }, [route, progress, fix, fixLabel, from.lat, from.lng, from.label, to.lat, to.lng, to.label]);
+  }, [route, progress, fix, fixLabel, from.lat, from.lng, from.label, fromKind, to.lat, to.lng, to.label, toKind]);
 
   // Frame the route; re-fit when the straight-line placeholder swaps to the road geometry.
   useEffect(() => {

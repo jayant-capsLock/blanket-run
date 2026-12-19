@@ -5,7 +5,7 @@
  * granted location and the volunteer has switched sharing on. Without that, progress is a
  * simple function of the claim status.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { client } from './api';
 import { haversineKm } from './format';
 import type { RoadRoute } from './types';
@@ -68,6 +68,7 @@ function loadRoadRoute(
 export function useRoadRoute(
   from: { lat: number; lng: number },
   to: { lat: number; lng: number },
+  enabled = true,
 ): { route: RoadRoute; loading: boolean } {
   const key = routeKey(from, to);
   const fallback = useMemo(
@@ -78,6 +79,7 @@ export function useRoadRoute(
   const [state, setState] = useState<{ key: string; route: RoadRoute } | null>(null);
 
   useEffect(() => {
+    if (!enabled) return;
     let alive = true;
     loadRoadRoute({ lat: from.lat, lng: from.lng }, { lat: to.lat, lng: to.lng }).then((route) => {
       if (alive) setState({ key, route });
@@ -86,8 +88,9 @@ export function useRoadRoute(
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+  }, [key, enabled]);
 
+  if (!enabled) return { route: fallback, loading: false };
   if (state && state.key === key) return { route: state.route, loading: false };
   return { route: fallback, loading: true };
 }
@@ -283,9 +286,11 @@ export function routeMinutes(seconds: number): number {
 
 /* ------------------------------ Live location ------------------------------- */
 
-export function useLiveLocation(active: boolean): { status: GeoStatus; fix: GeoFix | null } {
+export function useLiveLocation(active: boolean): { status: GeoStatus; fix: GeoFix | null; retry: () => void } {
   const [status, setStatus] = useState<GeoStatus>('off');
   const [fix, setFix] = useState<GeoFix | null>(null);
+  const [nonce, setNonce] = useState(0);
+  const retry = useCallback(() => setNonce((n) => n + 1), []);
 
   useEffect(() => {
     if (!active) {
@@ -322,7 +327,7 @@ export function useLiveLocation(active: boolean): { status: GeoStatus; fix: GeoF
       alive = false;
       navigator.geolocation.clearWatch(watchId);
     };
-  }, [active]);
+  }, [active, nonce]);
 
-  return { status, fix };
+  return { status, fix, retry };
 }
