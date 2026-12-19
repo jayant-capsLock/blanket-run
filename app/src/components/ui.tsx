@@ -390,7 +390,7 @@ export function BoardSkeleton({ label = 'Loading the board' }: { label?: string 
         <span className="logo big">
           <img className="logo-img" src="/logo.png" alt="" />
         </span>
-        Blanket Run
+        Blanket <span className="brand-run">Run</span>
       </div>
       <Skeleton width={220} height={26} radius={10} />
       <div className="mt-12">

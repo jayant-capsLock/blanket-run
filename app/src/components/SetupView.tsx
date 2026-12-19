@@ -142,7 +142,7 @@ export function SetupView({
           <span className="logo big">
             <img className="logo-img" src="/logo.png" alt="" />
           </span>
-          Blanket Run
+          Blanket <span className="brand-run">Run</span>
         </div>
         <div className="row gap-8">
           {editing && onCancel ? (

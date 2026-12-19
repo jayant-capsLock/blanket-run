@@ -144,6 +144,10 @@ a {
   letter-spacing: -0.2px;
 }
 
+.brand-run {
+  color: #1b8a4d;
+}
+
 .logo {
   position: relative;
   width: 32px;

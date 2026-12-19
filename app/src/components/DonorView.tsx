@@ -255,7 +255,7 @@ export function DonorView({ onBack, backLabel = 'Sign in' }: { onBack: () => voi
           <span className="logo">
             <img className="logo-img" src="/logo.png" alt="" />
           </span>
-          Blanket Run
+          Blanket <span className="brand-run">Run</span>
         </div>
         <button type="button" className="btn ghost sm auto" onClick={onBack}>
           {backLabel}

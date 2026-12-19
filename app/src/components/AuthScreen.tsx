@@ -211,7 +211,7 @@ export function AuthScreen({
           <span className="logo big">
             <img className="logo-img" src="/logo.png" alt="" />
           </span>
-          Blanket Run
+          Blanket <span className="brand-run">Run</span>
           <span className="mode-pill" title="Where this board is stored">
             {mode === 'dynamo' ? 'AWS · DynamoDB' : 'Local dev'}
           </span>

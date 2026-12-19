@@ -349,7 +349,7 @@ export default function App() {
           <span className="logo big">
             <img className="logo-img" src="/logo.png" alt="" />
           </span>
-          Blanket Run
+          Blanket <span className="brand-run">Run</span>
         </div>
         <h1>The board could not reach the API</h1>
         <p className="lead">{bootError}</p>
@@ -398,7 +398,7 @@ export default function App() {
             <span className="logo big">
               <img className="logo-img" src="/logo.png" alt="" />
             </span>
-            Blanket Run
+            Blanket <span className="brand-run">Run</span>
           </div>
           <h1>Could not load the board</h1>
           <p className="lead">{loadError}</p>
@@ -421,7 +421,7 @@ export default function App() {
               <span className="logo big">
                 <img className="logo-img" src="/logo.png" alt="" />
               </span>
-              Blanket Run
+              Blanket <span className="brand-run">Run</span>
             </div>
             <h1>Warming up the board…</h1>
             <p className="lead">Fetching your session’s live picture.</p>
@@ -504,7 +504,7 @@ export default function App() {
             <img className="logo-img" src="/logo.png" alt="" />
             <i className={live === 'live' ? 'live' : live === 'offline' ? 'offline' : ''} />
           </span>
-          Blanket Run
+          Blanket <span className="brand-run">Run</span>
         </div>
         <button
           type="button"
