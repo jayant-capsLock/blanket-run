@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import {
   useCallback,
   useEffect,
@@ -197,7 +198,9 @@ export function Sheet({
   }, [open, origin, reduced]);
 
   if (!open) return null;
-  return (
+  // Portal to <body> so position: fixed is always relative to the viewport, even when a sheet
+  // is rendered inside an animated/transformed ancestor (e.g. the view handoff wrapper).
+  return createPortal(
     <div className="sheet-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
         ref={sheetRef}
@@ -218,7 +221,8 @@ export function Sheet({
         </div>
         <div className="sheet-body">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
