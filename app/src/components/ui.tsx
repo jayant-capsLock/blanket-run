@@ -388,7 +388,7 @@ export function BoardSkeleton({ label = 'Loading the board' }: { label?: string 
     <div className="login skeleton-screen" role="status" aria-live="polite" aria-label={label}>
       <div className="login-brand">
         <span className="logo big">
-          <Icon name="blanket" size={22} />
+          <img className="logo-img" src="/logo.png" alt="" />
         </span>
         Blanket Run
       </div>

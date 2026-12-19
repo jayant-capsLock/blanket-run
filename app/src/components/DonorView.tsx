@@ -253,7 +253,7 @@ export function DonorView({ onBack, backLabel = 'Sign in' }: { onBack: () => voi
       <header className="donor-bar">
         <div className="brand">
           <span className="logo">
-            <Icon name="blanket" size={18} />
+            <img className="logo-img" src="/logo.png" alt="" />
           </span>
           Blanket Run
         </div>

@@ -209,7 +209,7 @@ export function AuthScreen({
       <div className="auth-top">
         <div className="login-brand">
           <span className="logo big">
-            <Icon name="blanket" size={22} />
+            <img className="logo-img" src="/logo.png" alt="" />
           </span>
           Blanket Run
           <span className="mode-pill" title="Where this board is stored">

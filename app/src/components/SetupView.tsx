@@ -140,7 +140,7 @@ export function SetupView({
       <div className="setup-top">
         <div className="login-brand">
           <span className="logo big">
-            <Icon name="blanket" size={22} />
+            <img className="logo-img" src="/logo.png" alt="" />
           </span>
           Blanket Run
         </div>
