@@ -3,7 +3,7 @@ import { client } from '../api';
 import { formatClock, formatCountdown, ITEM_OPTIONS, itemOption, plural, skuOf, timeAgo } from '../format';
 import type { StockRow } from '../types';
 import type { ViewProps } from './props';
-import { Badge, EmptyState, Icon, Stepper } from './ui';
+import { Badge, EmptyState, Icon, Magnetic, ProgressButton, Stepper } from './ui';
 
 function stockLabel(s: StockRow): string {
   return itemOption(s.sku)?.short ?? `${s.category} ${s.size}`;
@@ -28,7 +28,7 @@ function KeeperIntake({ data, userId, refresh, notify }: Pick<ViewProps, 'data' 
 
   const total = ITEM_OPTIONS.reduce((n, o) => n + (counts[skuOf(o.category, o.size)] ?? 0), 0);
 
-  async function save() {
+  async function save(): Promise<boolean> {
     const chosen = ITEM_OPTIONS.map((o) => ({
       o,
       sku: skuOf(o.category, o.size),
@@ -36,24 +36,26 @@ function KeeperIntake({ data, userId, refresh, notify }: Pick<ViewProps, 'data' 
     })).filter((x) => x.qty > 0);
     if (chosen.length === 0) {
       notify('Add a count to at least one item first.', 'warn');
-      return;
+      return false;
     }
     setBusy(true);
     let savedQty = 0;
     try {
       for (const { o, qty } of chosen) {
-        await client.addStock(userId, { pointId: myPoint.pointId, category: o.category, size: o.size, qty });
+        await client.addStock({ pointId: myPoint.pointId, category: o.category, size: o.size, qty });
         savedQty += qty;
       }
       notify(`Saved ${plural(savedQty, 'items')} to ${myPoint.name}. Volunteers can claim them now.`, 'good');
       setCounts({});
       await refresh();
+      return true;
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not save stock', 'bad');
       if (savedQty > 0) {
         setCounts({});
         await refresh();
       }
+      return false;
     } finally {
       setBusy(false);
     }
@@ -95,9 +97,16 @@ function KeeperIntake({ data, userId, refresh, notify }: Pick<ViewProps, 'data' 
           })}
         </div>
 
-        <button type="button" className="btn primary" disabled={busy || total === 0} onClick={save}>
-          {busy ? 'Saving…' : total > 0 ? `Confirm and save ${plural(total, 'items')} to stock` : 'Confirm and save to stock'}
-        </button>
+        <Magnetic block>
+          <ProgressButton
+            onClick={save}
+            disabled={busy || total === 0}
+            loadingLabel="Saving…"
+            successLabel="Saved to stock"
+          >
+            {total > 0 ? `Confirm and save ${plural(total, 'items')} to stock` : 'Confirm and save to stock'}
+          </ProgressButton>
+        </Magnetic>
       </section>
 
       <p className="foot">

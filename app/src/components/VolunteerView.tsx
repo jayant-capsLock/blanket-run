@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ApiError, ClaimConflictError, client, newClientToken } from '../api';
 import {
   formatClock,
@@ -25,7 +25,19 @@ import type { Alternative, Bootstrap, ClaimDTO, ConflictInfo, Point, RequestDTO,
 import { ClaimRoutePreview, routeEta, routeForClaim, routeKind, type ClaimRouteInfo } from './ClaimRoute';
 import type { ViewProps } from './props';
 import { RouteMap } from './RouteMap';
-import { Badge, EmptyState, Icon, PilePic, Sheet, Stepper, Track } from './ui';
+import {
+  Badge,
+  EmptyState,
+  ExpandableSearch,
+  Icon,
+  LiquidButton,
+  Magnetic,
+  PilePic,
+  Sheet,
+  Stepper,
+  Track,
+  useVelocityTilt,
+} from './ui';
 
 export function VolunteerView(props: ViewProps & { tab: string }) {
   const { tab } = props;
@@ -65,13 +77,34 @@ function pickupOptions(req: RequestDTO, points: Point[]) {
 
 type ConflictState = { info: ConflictInfo; itemLabel: string; shelterId: string };
 
+/** Card that briefly leans with fast pointer movement (mouse only, off for reduced motion). */
+function TiltCard({ className, children }: { className: string; children: ReactNode }) {
+  const ref = useVelocityTilt<HTMLElement>(0.65);
+  return (
+    <article ref={ref} className={className}>
+      {children}
+    </article>
+  );
+}
+
 function OpenPickups({ data, userId, clock, refresh, notify, goTab }: ViewProps) {
   const [sheetReqId, setSheetReqId] = useState<string | null>(null);
+  const [sheetOrigin, setSheetOrigin] = useState<{ x: number; y: number } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [conflict, setConflict] = useState<ConflictState | null>(null);
+  const [query, setQuery] = useState('');
 
   const open = data.requests.filter((r) => r.status === 'OPEN' && r.remaining > 0);
   const inMotion = data.requests.filter((r) => r.status === 'OPEN' && r.remaining === 0);
+  const q = query.trim().toLowerCase();
+  const shown = q
+    ? open.filter((r) => {
+        const n = pickupOptions(r, data.points)[0];
+        return `${r.itemLabel} ${r.shelterName} ${r.note ?? ''} ${n?.point.name ?? ''} ${n?.point.area ?? ''}`
+          .toLowerCase()
+          .includes(q);
+      })
+    : open;
   // Keep the claim sheet mounted while live updates arrive: if someone else takes the
   // bundle in the meantime, pressing Claim must surface the conflict, not silently close.
   const sheetRequest = data.requests.find((r) => r.requestId === sheetReqId) ?? null;
@@ -83,7 +116,7 @@ function OpenPickups({ data, userId, clock, refresh, notify, goTab }: ViewProps)
     const key = `${input.requestId}|${input.pointId}`;
     setBusy(key);
     try {
-      const res = await client.claim(userId, {
+      const res = await client.claim({
         shelterId: input.shelterId,
         requestId: input.requestId,
         pointId: input.pointId,
@@ -118,7 +151,15 @@ function OpenPickups({ data, userId, clock, refresh, notify, goTab }: ViewProps)
 
   return (
     <div>
-      <h1>Open pickups</h1>
+      <div className="row between">
+        <h1>Open pickups</h1>
+        <ExpandableSearch
+          value={query}
+          onChange={setQuery}
+          placeholder="Shelter, item or point"
+          ariaLabel="Search open pickups"
+        />
+      </div>
       <p className="sub">
         Ranked by tonight’s cold and how long each shelter has waited.
         <br />
@@ -138,14 +179,22 @@ function OpenPickups({ data, userId, clock, refresh, notify, goTab }: ViewProps)
         </div>
       ) : (
         <div className="stack">
-          {open.map((r, i) => {
+          {q && shown.length === 0 ? (
+            <p className="note-box" role="status">
+              No open pickups match “{query.trim()}”.{' '}
+              <button type="button" className="link-btn" onClick={() => setQuery('')}>
+                Clear search
+              </button>
+            </p>
+          ) : null}
+          {shown.map((r, i) => {
             const nearest = pickupOptions(r, data.points)[0];
             const isUrgent = r.urgency === 'urgent';
-            const badge = i === 0 ? 'Most urgent' : isUrgent ? 'Urgent' : 'Normal';
-            const tone = i === 0 || isUrgent ? 'hot' : 'grey';
+            const badge = i === 0 && !q ? 'Most urgent' : isUrgent ? 'Urgent' : 'Normal';
+            const tone = i === 0 && !q ? 'hot' : isUrgent ? 'hot' : 'grey';
             const covered = r.delivered + r.committed;
             return (
-              <article key={r.requestId} className={`card${i === 0 ? ' feature' : ''}`}>
+              <TiltCard key={r.requestId} className={`card${i === 0 && !q ? ' feature' : ''}`}>
                 <PilePic seed={r.requestId} tag={nearest ? nearest.point.name : r.shelterName} />
                 <div className="row between mt-12">
                   <Badge tone={tone}>{badge}</Badge>
@@ -201,10 +250,19 @@ function OpenPickups({ data, userId, clock, refresh, notify, goTab }: ViewProps)
                   </div>
                 </details>
 
-                <button type="button" className="btn primary" disabled={busy !== null} onClick={() => setSheetReqId(r.requestId)}>
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={busy !== null}
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setSheetOrigin({ x: rect.left + rect.width / 2, y: rect.bottom });
+                    setSheetReqId(r.requestId);
+                  }}
+                >
                   {nearest ? 'Claim pickup' : 'Check pickup options'}
                 </button>
-              </article>
+              </TiltCard>
             );
           })}
 
@@ -227,6 +285,7 @@ function OpenPickups({ data, userId, clock, refresh, notify, goTab }: ViewProps)
           request={sheetRequest}
           points={data.points}
           busy={busy}
+          origin={sheetOrigin}
           onClose={() => setSheetReqId(null)}
           onClaim={doClaim}
         />
@@ -281,12 +340,14 @@ function ClaimSheet({
   request: r,
   points,
   busy,
+  origin,
   onClose,
   onClaim,
 }: {
   request: RequestDTO;
   points: Point[];
   busy: string | null;
+  origin?: { x: number; y: number } | null;
   onClose: () => void;
   onClaim: (input: ClaimInput) => void;
 }) {
@@ -306,7 +367,7 @@ function ClaimSheet({
     : `${plural(r.remaining, item)} still needed for ${r.shelterName}`;
 
   return (
-    <Sheet open onClose={onClose} title="Claim pickup" subtitle={subtitle}>
+    <Sheet open onClose={onClose} title="Claim pickup" subtitle={subtitle} origin={origin}>
       {r.note ? <p className="note-box">{`“${r.note}”`}</p> : null}
 
       {covered ? (
@@ -320,24 +381,26 @@ function ClaimSheet({
             Nothing was held for you — check the next closest pickup before the board moves again.
           </div>
           {chosen ? (
-            <button
-              type="button"
-              className="btn primary"
-              disabled={busy !== null}
-              onClick={() =>
-                onClaim({
-                  shelterId: r.shelterId,
-                  requestId: r.requestId,
-                  pointId: chosen.point.pointId,
-                  sku: r.sku,
-                  qty: Math.max(1, qty),
-                  itemLabel: r.itemLabel,
-                  pointName: chosen.point.name,
-                })
-              }
-            >
-              {busy !== null ? 'Checking…' : 'See next closest pickup'}
-            </button>
+            <Magnetic block>
+              <LiquidButton
+                variant="solid"
+                busy={busy !== null}
+                busyLabel="Checking…"
+                onClick={() =>
+                  onClaim({
+                    shelterId: r.shelterId,
+                    requestId: r.requestId,
+                    pointId: chosen.point.pointId,
+                    sku: r.sku,
+                    qty: Math.max(1, qty),
+                    itemLabel: r.itemLabel,
+                    pointName: chosen.point.name,
+                  })
+                }
+              >
+                See next closest pickup
+              </LiquidButton>
+            </Magnetic>
           ) : null}
           <button type="button" className="btn outline" onClick={onClose}>
             Back to all pickups
@@ -404,25 +467,28 @@ function ClaimSheet({
             </>
           ) : null}
 
-          <button
-            type="button"
-            className="btn primary"
-            disabled={busy !== null || !chosen}
-            onClick={() =>
-              chosen &&
-              onClaim({
-                shelterId: r.shelterId,
-                requestId: r.requestId,
-                pointId: chosen.point.pointId,
-                sku: r.sku,
-                qty: safeQty,
-                itemLabel: r.itemLabel,
-                pointName: chosen.point.name,
-              })
-            }
-          >
-            {busy === key ? 'Claiming…' : `Claim ${plural(safeQty, item)}`}
-          </button>
+          <Magnetic block>
+            <LiquidButton
+              variant="solid"
+              busy={busy === key}
+              busyLabel="Claiming…"
+              disabled={busy !== null || !chosen}
+              onClick={() => {
+                if (!chosen) return;
+                onClaim({
+                  shelterId: r.shelterId,
+                  requestId: r.requestId,
+                  pointId: chosen.point.pointId,
+                  sku: r.sku,
+                  qty: safeQty,
+                  itemLabel: r.itemLabel,
+                  pointName: chosen.point.name,
+                });
+              }}
+            >
+              Claim {plural(safeQty, item)}
+            </LiquidButton>
+          </Magnetic>
           <p className="foot">Claims are checked and saved together, so only one volunteer can hold a bundle.</p>
         </>
       )}
@@ -620,7 +686,7 @@ function RouteSheet({
   onDeliver: () => void;
 }) {
   const item = claim.itemLabel.toLowerCase();
-  const { route, loading } = useRoadRoute(userId, info.from, info.to);
+  const { route, loading } = useRoadRoute(info.from, info.to);
   const metrics = pathMetrics(route.path);
   const canTrack = claim.status === 'CLAIMED' || claim.status === 'COLLECTED';
   const statusProgress = claim.status === 'CLAIMED' ? 0 : claim.status === 'COLLECTED' ? 0.5 : 1;
@@ -694,13 +760,17 @@ function RouteSheet({
         </div>
       </div>
       {claim.status === 'CLAIMED' ? (
-        <button type="button" className="btn primary" disabled={busy !== null} onClick={onCollect}>
-          {busy === claim.claimId ? 'Saving…' : 'Mark collected'}
-        </button>
+        <Magnetic block>
+          <LiquidButton variant="solid" onClick={onCollect} busy={busy === claim.claimId} busyLabel="Saving…" disabled={busy !== null}>
+            Mark collected
+          </LiquidButton>
+        </Magnetic>
       ) : claim.status === 'COLLECTED' ? (
-        <button type="button" className="btn primary" disabled={busy !== null} onClick={onDeliver}>
-          {busy === claim.claimId ? 'Saving…' : 'Mark delivered'}
-        </button>
+        <Magnetic block>
+          <LiquidButton variant="solid" onClick={onDeliver} busy={busy === claim.claimId} busyLabel="Saving…" disabled={busy !== null}>
+            Mark delivered
+          </LiquidButton>
+        </Magnetic>
       ) : (
         <p className="foot">Waiting for {claim.shelterName} to confirm receipt. Nothing else to do.</p>
       )}
@@ -813,7 +883,7 @@ function MyClaims({ data, userId, clock, refresh, notify, goTab }: ViewProps) {
     const fix = geo.fix;
     lastSentRef.current = { claimId: trackingClaimId, at: now, lat: fix.lat, lng: fix.lng };
     client
-      .shareLocation(userId, trackingClaimId, { lat: fix.lat, lng: fix.lng, accuracyM: fix.accuracyM })
+      .shareLocation(trackingClaimId, { lat: fix.lat, lng: fix.lng, accuracyM: fix.accuracyM })
       .catch((err) => {
         if (err instanceof ApiError && (err.status === 409 || err.status === 403)) {
           setTrackingId((cur) => (cur === trackingClaimId ? null : cur));
@@ -829,9 +899,9 @@ function MyClaims({ data, userId, clock, refresh, notify, goTab }: ViewProps) {
   useEffect(
     () => () => {
       const id = trackingRef.current;
-      if (id) void client.stopLocation(userId, id).catch(() => {});
+      if (id) void client.stopLocation(id).catch(() => {});
     },
-    [userId],
+    [],
   );
 
   function toggleTracking(claimId: string) {
@@ -839,10 +909,10 @@ function MyClaims({ data, userId, clock, refresh, notify, goTab }: ViewProps) {
       lastSentRef.current = null;
       shareWarnedRef.current = null;
       setTrackingId(null);
-      void client.stopLocation(userId, claimId).catch(() => {});
+      void client.stopLocation(claimId).catch(() => {});
       return;
     }
-    if (trackingClaimId) void client.stopLocation(userId, trackingClaimId).catch(() => {});
+    if (trackingClaimId) void client.stopLocation(trackingClaimId).catch(() => {});
     lastSentRef.current = null;
     shareWarnedRef.current = null;
     setTrackingId(claimId);
@@ -924,7 +994,6 @@ function MyClaims({ data, userId, clock, refresh, notify, goTab }: ViewProps) {
                   {claimRoute ? (
                     <ClaimRoutePreview
                       info={claimRoute}
-                      userId={userId}
                       progress={0}
                       fix={liveFix}
                       liveLabel={liveFix ? 'live' : undefined}
@@ -942,7 +1011,7 @@ function MyClaims({ data, userId, clock, refresh, notify, goTab }: ViewProps) {
                     onClick={() =>
                       act(
                         c.claimId,
-                        () => client.collect(userId, c.claimId),
+                        () => client.collect(c.claimId),
                         `Collected ${plural(c.qty, item)}. Head to ${c.shelterName}.`,
                       )
                     }
@@ -981,7 +1050,6 @@ function MyClaims({ data, userId, clock, refresh, notify, goTab }: ViewProps) {
                   {claimRoute ? (
                     <ClaimRoutePreview
                       info={claimRoute}
-                      userId={userId}
                       progress={0.5}
                       fix={liveFix}
                       liveLabel={liveFix ? 'live' : undefined}
@@ -993,7 +1061,7 @@ function MyClaims({ data, userId, clock, refresh, notify, goTab }: ViewProps) {
                     className="btn primary"
                     disabled={busy !== null}
                     onClick={() =>
-                      act(c.claimId, () => client.deliver(userId, c.claimId), `Marked delivered to ${c.shelterName}. They will confirm receipt.`)
+                      act(c.claimId, () => client.deliver(c.claimId), `Marked delivered to ${c.shelterName}. They will confirm receipt.`)
                     }
                   >
                     {busy === c.claimId ? 'Saving…' : 'Mark delivered'}
@@ -1019,7 +1087,7 @@ function MyClaims({ data, userId, clock, refresh, notify, goTab }: ViewProps) {
                   <span>Waiting for {c.shelterName} to confirm receipt. Nothing else to do.</span>
                 </div>
                 {claimRoute ? (
-                  <ClaimRoutePreview info={claimRoute} userId={userId} progress={1} onClick={() => setRouteId(c.claimId)} />
+                  <ClaimRoutePreview info={claimRoute} progress={1} onClick={() => setRouteId(c.claimId)} />
                 ) : null}
               </article>
             );
@@ -1042,14 +1110,14 @@ function MyClaims({ data, userId, clock, refresh, notify, goTab }: ViewProps) {
           onCollect={() =>
             act(
               routeClaim.claimId,
-              () => client.collect(userId, routeClaim.claimId),
+              () => client.collect(routeClaim.claimId),
               `Collected ${plural(routeClaim.qty, routeClaim.itemLabel.toLowerCase())}. Head to ${routeClaim.shelterName}.`,
             )
           }
           onDeliver={() =>
             act(
               routeClaim.claimId,
-              () => client.deliver(userId, routeClaim.claimId),
+              () => client.deliver(routeClaim.claimId),
               `Marked delivered to ${routeClaim.shelterName}. They will confirm receipt.`,
             )
           }
@@ -1137,7 +1205,7 @@ function SurplusCard({
             onClick={() =>
               act(
                 claim.claimId,
-                () => client.reroute(claim.volunteerId, claim.claimId, t.shelterId, t.requestId),
+                () => client.reroute(claim.claimId, t.shelterId, t.requestId),
                 `Attached ${plural(claim.surplus, item)} to ${t.shelterName}. Deliver when you arrive.`,
               )
             }
@@ -1156,7 +1224,7 @@ function SurplusCard({
         onClick={() =>
           act(
             claim.claimId,
-            () => client.returnToPoint(claim.volunteerId, claim.claimId),
+            () => client.returnToPoint(claim.claimId),
             `Returned ${plural(claim.surplus, item)} to ${claim.pointName}.`,
           )
         }

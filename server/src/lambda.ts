@@ -251,6 +251,12 @@ export const handler = awslambda.streamifyResponse(async (event, responseStream,
 
   if (method === 'GET' && rawPath === '/api/events') {
     await ensureSeeded();
+    const token = query.get('token') ?? undefined;
+    const user = token ? await service.actorForToken(token) : undefined;
+    if (!user) {
+      await json(responseStream, 401, { ok: false, error: { code: 'UNAUTHENTICATED', message: 'Sign in to continue' } });
+      return;
+    }
     await streamEvents(responseStream, context);
     return;
   }

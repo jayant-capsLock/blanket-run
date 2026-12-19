@@ -1,5 +1,6 @@
 import type { BlanketService } from '../service.js';
 import { AppError } from '../domain/util.js';
+import { tokenFromAuthorization } from '../domain/auth.js';
 import { fetchRoadRoute } from '../routing.js';
 import type { UserRow } from '../types.js';
 
@@ -7,6 +8,10 @@ import type { UserRow } from '../types.js';
  * Transport-neutral API router. Both the local Node server (server.ts) and the AWS Lambda
  * handler (lambda.ts) call this with a plain request object and get back { status, body }.
  * Request bodies arrive already parsed; thrown AppErrors become JSON error responses in the adapter.
+ *
+ * Auth is real session auth: sign up or sign in to get an opaque bearer token; the server
+ * stores only sha256(token) in the Sessions table. The raw token never goes in a URL except
+ * for the browser EventSource stream, which cannot send headers.
  */
 export interface ApiRequest {
   method: string;
@@ -29,12 +34,21 @@ function header(headers: ApiRequest['headers'], name: string): string | undefine
   return undefined;
 }
 
+export function bearerToken(req: Pick<ApiRequest, 'headers'>): string | undefined {
+  return tokenFromAuthorization(header(req.headers, 'authorization'));
+}
+
 async function requireUser(service: BlanketService, req: ApiRequest): Promise<UserRow> {
-  const userId = header(req.headers, 'x-user-id') ?? req.query.get('userId') ?? '';
-  if (!userId) throw new AppError(401, 'UNAUTHENTICATED', 'Pick a demo user first');
-  const user = await service.getUser(userId);
-  if (!user) throw new AppError(401, 'UNAUTHENTICATED', 'Unknown demo user');
+  const token = bearerToken(req);
+  const user = token ? await service.actorForToken(token) : undefined;
+  if (!user) throw new AppError(401, 'UNAUTHENTICATED', 'Sign in to continue');
   return user;
+}
+
+function requireOrganiser(actor: UserRow): void {
+  if (actor.role !== 'organiser') {
+    throw new AppError(403, 'FORBIDDEN', 'Only organisers can use this control');
+  }
 }
 
 function objectBody(req: ApiRequest): Record<string, any> {
@@ -45,7 +59,7 @@ export async function handleApi(service: BlanketService, req: ApiRequest): Promi
   const { method, path } = req;
   const ok = (status: number, payload: object = {}): ApiResponse => ({ status, body: { ok: true, ...payload } });
 
-  // ---- public routes (no demo user needed) -------------------------------------------
+  // ---- public routes (no account needed) ---------------------------------------------
   if (method === 'GET' && path === '/api/health') {
     return ok(200, { mode: service.localMode ? 'local' : 'dynamo', time: Date.now() });
   }
@@ -53,19 +67,56 @@ export async function handleApi(service: BlanketService, req: ApiRequest): Promi
     return ok(200, { personas: await service.personas() });
   }
 
-  // ---- everything below acts as a demo user ------------------------------------------
-  // Demo auth: the x-user-id header picks one of the seeded personas. Swap for Cognito /
-  // verified auth before real-world use.
+  if (method === 'POST' && path === '/api/auth/signup') {
+    return ok(201, await service.signup(objectBody(req) as any));
+  }
+  if (method === 'POST' && path === '/api/auth/signin') {
+    return ok(200, await service.signin(objectBody(req) as any));
+  }
+  if (method === 'POST' && path === '/api/auth/demo') {
+    const body = objectBody(req);
+    return ok(200, await service.demoLogin(body.userId));
+  }
+  if (method === 'POST' && path === '/api/auth/logout') {
+    await service.logout(bearerToken(req));
+    return ok(200, {});
+  }
+  if (method === 'GET' && path === '/api/auth/me') {
+    const user = await service.meForToken(bearerToken(req));
+    if (!user) throw new AppError(401, 'UNAUTHENTICATED', 'Sign in to continue');
+    return ok(200, { user });
+  }
+
+  // Public donor view: a no-signup map of collection points and what shelters need tonight.
+  // Only public point details and aggregate needs leave the server — no keeper/shelter PII.
+  if (method === 'GET' && path === '/api/donor/points') {
+    return ok(200, await service.donorBoard());
+  }
+  if (method === 'GET' && path === '/api/donor/route') {
+    const fromLat = Number(req.query.get('fromLat'));
+    const fromLng = Number(req.query.get('fromLng'));
+    const pointId = String(req.query.get('toPointId') ?? '');
+    const valid = Number.isFinite(fromLat) && Number.isFinite(fromLng) && Math.abs(fromLat) <= 90 && Math.abs(fromLng) <= 180;
+    if (!valid || !pointId) throw new AppError(400, 'BAD_LOCATION', 'Valid from coordinates and a collection point are required');
+    return ok(200, await service.donorRoute({ lat: fromLat, lng: fromLng }, pointId));
+  }
+
+  // ---- everything below acts as a signed-in person -----------------------------------
   const actor = await requireUser(service, req);
 
   if (method === 'GET' && path === '/api/bootstrap') {
     return ok(200, { ...(await service.bootstrap(actor)) });
   }
 
+  // Role onboarding / editing: keeper sets up their collection point; shelter sets up its
+  // shelter profile and map pin. Real coordinates only — the user places their own pin.
+  if (method === 'POST' && path === '/api/setup') {
+    return ok(200, await service.setup(actor, objectBody(req)));
+  }
+
   // Road geometry for the map. Cached per warm instance; falls back to a straight line
   // tagged `straight-line` when OSRM is unreachable, so the map always has something to draw.
   if (method === 'GET' && path === '/api/route') {
-    await requireUser(service, req); // sign-in required, so this cannot be used as an open routing proxy
     const nums = ['fromLat', 'fromLng', 'toLat', 'toLng'].map((k) => Number(req.query.get(k)));
     const [fromLat, fromLng, toLat, toLng] = nums as [number, number, number, number];
     const valid =
@@ -175,10 +226,12 @@ export async function handleApi(service: BlanketService, req: ApiRequest): Promi
   }
 
   if (method === 'POST' && path === '/api/admin/sweep') {
+    requireOrganiser(actor);
     return ok(200, { ...(await service.sweep()) });
   }
 
   if (method === 'POST' && path === '/api/admin/reset') {
+    requireOrganiser(actor);
     await service.resetLocal();
     return ok(200, {});
   }

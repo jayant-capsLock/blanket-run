@@ -1,15 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, client, eventsUrl } from './api';
-import type { Bootstrap, Role, User } from './types';
+import { ApiError, client, eventsUrl, setAuthToken, setUnauthorizedHandler } from './api';
+import type { AuthResult, Bootstrap, Role, User } from './types';
+import { AuthScreen } from './components/AuthScreen';
+import { DonorView } from './components/DonorView';
+import { SetupView } from './components/SetupView';
 import { VolunteerView } from './components/VolunteerView';
 import { ShelterView } from './components/ShelterView';
 import { KeeperView } from './components/KeeperView';
 import { OrganiserView } from './components/OrganiserView';
-import { Avatar, Icon, Sheet, Spinner } from './components/ui';
+import {
+  Avatar,
+  BoardSkeleton,
+  GlideTabs,
+  HoldButton,
+  Icon,
+  Sheet,
+} from './components/ui';
 
 type Toast = { id: number; message: string; tone: 'info' | 'good' | 'warn' | 'bad' };
 type LiveState = 'connecting' | 'live' | 'offline';
 
+const TOKEN_KEY = 'blanketrun.token';
 const ROLE_ORDER: Role[] = ['volunteer', 'shelter', 'keeper', 'organiser'];
 
 const ROLE_SHORT: Record<Role, string> = {
@@ -26,9 +37,13 @@ const ROLE_TITLES: Record<Role, string> = {
   organiser: 'Organiser',
 };
 
+// The raw session token is read once at module load so the very first API call can use it.
+const initialToken = typeof window !== 'undefined' ? localStorage.getItem(TOKEN_KEY) : null;
+setAuthToken(initialToken);
+
 function personaLine(p: User): string {
   if (p.role === 'shelter') return p.shelterName ? `${p.shelterName} · coordinator` : 'Shelter coordinator';
-  if (p.role === 'keeper') return 'Collection-point keeper';
+  if (p.role === 'keeper') return p.area ? `Collection-point keeper · ${p.area}` : 'Collection-point keeper';
   if (p.role === 'organiser') return 'Read-only overview of the whole night';
   return 'Volunteer · can claim pickups';
 }
@@ -65,19 +80,42 @@ function tabsFor(role: Role, data: Bootstrap): { id: string; label: string; icon
   ];
 }
 
+function ToastStack({ toasts }: { toasts: Toast[] }) {
+  return (
+    <div className="toasts" aria-live="polite">
+      {toasts.map((t) => (
+        <div key={t.id} className={`toast toast-${t.tone}`} role="status">
+          <Icon name={t.tone === 'good' ? 'check' : t.tone === 'bad' || t.tone === 'warn' ? 'alert' : 'info'} size={17} />
+          <span>{t.message}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function App() {
-  const [personas, setPersonas] = useState<User[] | null>(null);
-  const [personaError, setPersonaError] = useState<string | null>(null);
+  const [personas, setPersonas] = useState<User[]>([]);
+  const [personasLoading, setPersonasLoading] = useState(true);
+  const [bootError, setBootError] = useState<string | null>(null);
   const [mode, setMode] = useState<string>('local');
-  const [userId, setUserId] = useState<string | null>(() => localStorage.getItem('blanketrun.userId'));
+  const [token, setToken] = useState<string | null>(initialToken);
+  const [sessionEpoch, setSessionEpoch] = useState(0);
   const [data, setData] = useState<Bootstrap | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadingBoard, setLoadingBoard] = useState<boolean>(!!initialToken);
+  const [view, setView] = useState<'auth' | 'donor'>(() => {
+    if (typeof window === 'undefined') return 'auth';
+    return new URLSearchParams(window.location.search).get('donate') === '1' ? 'donor' : 'auth';
+  });
   const [tab, setTab] = useState<string>('');
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuOrigin, setMenuOrigin] = useState<{ x: number; y: number } | null>(null);
+  const [editingSetup, setEditingSetup] = useState(false);
+  const [demoBusy, setDemoBusy] = useState<string | null>(null);
+  const [resetting, setResetting] = useState(false);
   const [live, setLive] = useState<LiveState>('connecting');
   const [clock, setClock] = useState<number>(() => Date.now());
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const [resetting, setResetting] = useState(false);
   const toastSeq = useRef(0);
   const refreshTimer = useRef<number | null>(null);
 
@@ -87,7 +125,21 @@ export default function App() {
     window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), tone === 'bad' ? 6500 : 4500);
   }, []);
 
-  // Load personas + mode once.
+  // A revoked or expired session (any 401 on a call that sent a token) drops us back to sign-in.
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      localStorage.removeItem(TOKEN_KEY);
+      setAuthToken(null);
+      setToken(null);
+      setData(null);
+      setLoadingBoard(false);
+      setEditingSetup(false);
+      setMenuOpen(false);
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  // Public personas + deployment mode once.
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -99,13 +151,11 @@ export default function App() {
         if (cancelled) return;
         setPersonas(p.personas);
         setMode(h.mode);
-        const stored = localStorage.getItem('blanketrun.userId');
-        if (stored && !p.personas.some((u) => u.userId === stored)) {
-          localStorage.removeItem('blanketrun.userId');
-          setUserId(null);
-        }
+        setBootError(null);
       } catch (err) {
-        if (!cancelled) setPersonaError(err instanceof Error ? err.message : 'Could not reach the API server');
+        if (!cancelled) setBootError(err instanceof Error ? err.message : 'Could not reach the API server');
+      } finally {
+        if (!cancelled) setPersonasLoading(false);
       }
     })();
     return () => {
@@ -120,40 +170,46 @@ export default function App() {
   }, []);
 
   const refresh = useCallback(async () => {
-    if (!userId) return;
+    if (!token) return;
     try {
-      const d = await client.bootstrap(userId);
+      const d = await client.bootstrap();
       setData(d);
       setLoadError(null);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        localStorage.removeItem('blanketrun.userId');
-        setUserId(null);
+        localStorage.removeItem(TOKEN_KEY);
+        setAuthToken(null);
+        setToken(null);
         setData(null);
       } else {
         setLoadError(err instanceof Error ? err.message : 'Could not load the board');
       }
+    } finally {
+      setLoadingBoard(false);
     }
-  }, [userId]);
+  }, [token]);
 
-  // Initial load + live updates whenever the demo user changes.
+  // Initial load + live updates whenever the session changes.
   useEffect(() => {
-    if (!userId) {
+    if (!token) {
       setData(null);
+      setLoadingBoard(false);
       return;
     }
     let cancelled = false;
-    setData((prev) => (prev && prev.me.userId === userId ? prev : null));
-    refresh();
+    setData(null);
+    setLoadError(null);
+    setLoadingBoard(true);
+    void refresh();
 
     const scheduleRefresh = () => {
       if (refreshTimer.current) window.clearTimeout(refreshTimer.current);
       refreshTimer.current = window.setTimeout(() => {
-        if (!cancelled) refresh();
+        if (!cancelled) void refresh();
       }, 120);
     };
 
-    const es = new EventSource(eventsUrl(userId));
+    const es = new EventSource(eventsUrl(token));
     setLive('connecting');
     es.onopen = () => {
       if (!cancelled) setLive('live');
@@ -165,10 +221,10 @@ export default function App() {
     es.addEventListener('hello', scheduleRefresh);
 
     const poll = window.setInterval(() => {
-      if (!cancelled) refresh();
+      if (!cancelled) void refresh();
     }, 30_000);
     const onVisible = () => {
-      if (document.visibilityState === 'visible' && !cancelled) refresh();
+      if (document.visibilityState === 'visible' && !cancelled) void refresh();
     };
     document.addEventListener('visibilitychange', onVisible);
 
@@ -179,7 +235,7 @@ export default function App() {
       window.clearTimeout(refreshTimer.current ?? undefined);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [userId, refresh]);
+  }, [token, sessionEpoch, refresh]);
 
   // Keep the active tab valid for the current role / data.
   const tabs = useMemo(() => (data ? tabsFor(data.me.role, data) : []), [data]);
@@ -188,22 +244,53 @@ export default function App() {
     if (!tabs.some((t) => t.id === tab)) setTab(tabs[0]!.id);
   }, [tabs, tab]);
 
-  function pickUser(id: string) {
-    localStorage.setItem('blanketrun.userId', id);
+  function onAuthed(result: AuthResult) {
+    localStorage.setItem(TOKEN_KEY, result.token);
+    setAuthToken(result.token);
     setTab('');
     setData(null);
-    setUserId(id);
+    setLoadError(null);
+    setEditingSetup(false);
+    setMenuOpen(false);
     setToasts([]);
+    setView('auth');
+    setLoadingBoard(true);
+    setToken(result.token);
+    setSessionEpoch((e) => e + 1);
     window.scrollTo(0, 0);
   }
 
-  function switchUser() {
-    localStorage.removeItem('blanketrun.userId');
-    setUserId(null);
+  async function signOut() {
+    setMenuOpen(false);
+    try {
+      await client.auth.logout();
+    } catch {
+      /* session may already be gone */
+    }
+    localStorage.removeItem(TOKEN_KEY);
+    setAuthToken(null);
+    setToken(null);
     setData(null);
     setTab('');
     setToasts([]);
-    setMenuOpen(false);
+    setEditingSetup(false);
+    setLoadingBoard(false);
+    window.scrollTo(0, 0);
+  }
+
+  async function switchDemo(userId: string) {
+    if (demoBusy) return;
+    setDemoBusy(userId);
+    try {
+      const res = await client.auth.demo(userId);
+      // Revoke the session we are leaving, then adopt the demo persona's new session.
+      await client.auth.logout().catch(() => {});
+      onAuthed(res);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not open that demo account', 'bad');
+    } finally {
+      setDemoBusy(null);
+    }
   }
 
   function selectTab(id: string) {
@@ -212,9 +299,8 @@ export default function App() {
   }
 
   async function sweepNow() {
-    if (!userId) return;
     try {
-      const res = await client.sweep(userId);
+      const res = await client.sweep();
       notify(
         res.released.length
           ? `Released ${res.released.length} expired pickup${res.released.length === 1 ? '' : 's'} back to the board.`
@@ -228,12 +314,11 @@ export default function App() {
   }
 
   async function resetDemo() {
-    if (!userId) return;
     setMenuOpen(false);
     setResetting(true);
     try {
-      await client.reset(userId);
-      notify('Demo data reset to the start of the night.', 'good');
+      await client.reset();
+      notify('Demo board reset to the start of the night. Real accounts and keeper points were kept.', 'good');
       await refresh();
       setTab('');
     } catch (err) {
@@ -243,41 +328,58 @@ export default function App() {
     }
   }
 
-  if (!userId || !data) {
-    if (personaError) {
-      return (
-        <div className="login">
-          <div className="login-brand">
-            <span className="logo big">
-              <Icon name="blanket" size={22} />
-            </span>
-            Blanket Run
-          </div>
-          <h1>The board could not reach the API</h1>
-          <p className="lead">{personaError}</p>
-          <p className="login-foot">
-            Start both servers with <code>npm run dev</code> from the project root, then reload this page.
-          </p>
+  /* ----------------------------- early screens ----------------------------- */
+
+  if (bootError) {
+    return (
+      <div className="login">
+        <div className="login-brand">
+          <span className="logo big">
+            <Icon name="blanket" size={22} />
+          </span>
+          Blanket Run
         </div>
-      );
-    }
-    if (userId && !loadError) {
-      return (
-        <div className="login">
-          <div className="login-brand">
-            <span className="logo big">
-              <Icon name="blanket" size={22} />
-            </span>
-            Blanket Run
-          </div>
-          <h1>Warming up the board…</h1>
-          <div className="mt-16">
-            <Spinner label="Loading live stock, requests and pickups" />
-          </div>
-        </div>
-      );
-    }
-    if (userId && loadError) {
+        <h1>The board could not reach the API</h1>
+        <p className="lead">{bootError}</p>
+        <button className="btn primary mt-16" onClick={() => window.location.reload()}>
+          Try again
+        </button>
+        <p className="login-foot">
+          Start both servers with <code>npm run dev</code> from the project root, then reload this page.
+        </p>
+      </div>
+    );
+  }
+
+  if (view === 'donor') {
+    return (
+      <>
+        <DonorView onBack={() => setView('auth')} backLabel={token ? 'Back to board' : 'Sign in'} />
+        <ToastStack toasts={toasts} />
+      </>
+    );
+  }
+
+  if (!token) {
+    return (
+      <>
+        <AuthScreen
+          personas={personas}
+          personasLoading={personasLoading}
+          mode={mode}
+          onAuthed={onAuthed}
+          onDonor={() => {
+            setView('donor');
+            window.scrollTo(0, 0);
+          }}
+        />
+        <ToastStack toasts={toasts} />
+      </>
+    );
+  }
+
+  if (!data) {
+    if (loadError) {
       return (
         <div className="login">
           <div className="login-brand">
@@ -288,20 +390,90 @@ export default function App() {
           </div>
           <h1>Could not load the board</h1>
           <p className="lead">{loadError}</p>
-          <button className="btn primary" onClick={() => refresh()}>
+          <button className="btn primary mt-16" onClick={() => void refresh()}>
             Try again
           </button>
-          <button className="btn outline" onClick={switchUser}>
-            Pick a different user
+          <button className="btn outline" onClick={() => void signOut()}>
+            Sign out
           </button>
         </div>
       );
     }
-    return <Login personas={personas} onPick={pickUser} />;
+    return (
+      <>
+        {loadingBoard ? (
+          <BoardSkeleton label="Loading live stock, requests and pickups" />
+        ) : (
+          <div className="login">
+            <div className="login-brand">
+              <span className="logo big">
+                <Icon name="blanket" size={22} />
+              </span>
+              Blanket Run
+            </div>
+            <h1>Warming up the board…</h1>
+            <p className="lead">Fetching your session’s live picture.</p>
+            <button className="btn primary mt-16" onClick={() => void refresh()}>
+              Reload
+            </button>
+          </div>
+        )}
+        <ToastStack toasts={toasts} />
+      </>
+    );
   }
 
   const role = data.me.role;
+  const isPlaceRole = role === 'keeper' || role === 'shelter';
+  const needsSetup =
+    (role === 'keeper' && !data.me.pointId) || (role === 'shelter' && !data.me.shelterId);
+
+  if (needsSetup) {
+    return (
+      <>
+        <SetupView
+          key={`${data.me.userId}-setup`}
+          data={data}
+          editing={false}
+          notify={notify}
+          onDone={async () => {
+            await refresh();
+            setTab('');
+            window.scrollTo(0, 0);
+          }}
+          onSignOut={() => void signOut()}
+        />
+        <ToastStack toasts={toasts} />
+      </>
+    );
+  }
+
+  if (editingSetup && isPlaceRole) {
+    return (
+      <>
+        <SetupView
+          key={`${data.me.userId}-edit`}
+          data={data}
+          editing
+          notify={notify}
+          onDone={async () => {
+            await refresh();
+            setEditingSetup(false);
+            window.scrollTo(0, 0);
+          }}
+          onCancel={() => {
+            setEditingSetup(false);
+            window.scrollTo(0, 0);
+          }}
+          onSignOut={() => void signOut()}
+        />
+        <ToastStack toasts={toasts} />
+      </>
+    );
+  }
+
   const activeTab = tabs.some((t) => t.id === tab) ? tab : (tabs[0]?.id ?? '');
+  const people = data.people ?? personas;
 
   return (
     <div className="app">
@@ -325,8 +497,12 @@ export default function App() {
         <button
           type="button"
           className="role"
-          onClick={() => setMenuOpen(true)}
-          aria-label={`Signed in as ${data.me.name}, ${ROLE_SHORT[role]}. Switch demo user`}
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            setMenuOrigin({ x: r.left + r.width / 2, y: r.bottom });
+            setMenuOpen(true);
+          }}
+          aria-label={`Signed in as ${data.me.name}, ${ROLE_SHORT[role]}${data.me.demo ? ', demo account' : ', real account'}. Open account menu`}
         >
           {ROLE_SHORT[role]}
           <Icon name="down" size={14} />
@@ -334,64 +510,179 @@ export default function App() {
       </header>
 
       <main className="screen">
-        {role === 'organiser' ? (
-          <OrganiserView data={data} clock={clock} people={personas ?? [data.me]} tab={activeTab} />
-        ) : role === 'volunteer' ? (
-          <VolunteerView data={data} userId={userId} clock={clock} refresh={refresh} notify={notify} goTab={setTab} tab={activeTab} />
-        ) : role === 'shelter' ? (
-          <ShelterView data={data} userId={userId} clock={clock} refresh={refresh} notify={notify} goTab={setTab} tab={activeTab} />
-        ) : (
-          <KeeperView data={data} userId={userId} clock={clock} refresh={refresh} notify={notify} goTab={setTab} tab={activeTab} />
-        )}
+        <div key={`${role}:${activeTab}`} className="handoff-in">
+          {role === 'organiser' ? (
+            <OrganiserView data={data} clock={clock} people={people.length ? people : [data.me]} tab={activeTab} />
+          ) : role === 'volunteer' ? (
+            <VolunteerView
+              data={data}
+              userId={data.me.userId}
+              clock={clock}
+              refresh={refresh}
+              notify={notify}
+              goTab={setTab}
+              tab={activeTab}
+            />
+          ) : role === 'shelter' ? (
+            <ShelterView
+              data={data}
+              userId={data.me.userId}
+              clock={clock}
+              refresh={refresh}
+              notify={notify}
+              goTab={setTab}
+              tab={activeTab}
+            />
+          ) : (
+            <KeeperView
+              data={data}
+              userId={data.me.userId}
+              clock={clock}
+              refresh={refresh}
+              notify={notify}
+              goTab={setTab}
+              tab={activeTab}
+            />
+          )}
+        </div>
       </main>
 
-      <nav className="tabs" aria-label="Main">
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            className={`tab${activeTab === t.id ? ' on' : ''}`}
-            onClick={() => selectTab(t.id)}
-            aria-current={activeTab === t.id ? 'page' : undefined}
-          >
-            <Icon name={t.icon} />
-            <span>{t.label}</span>
-            {t.badge ? <span className="count">{t.badge}</span> : null}
-          </button>
-        ))}
-      </nav>
+      <GlideTabs
+        tabs={tabs}
+        value={activeTab}
+        onChange={selectTab}
+        ariaLabel="Main"
+        className="tabs"
+        pillInset={10}
+      />
 
       <Sheet
         open={menuOpen}
         onClose={() => setMenuOpen(false)}
-        title="Switch demo user"
+        title="Account"
         subtitle={`${data.me.name} · ${ROLE_SHORT[role]}`}
+        origin={menuOrigin}
       >
+        <div className="menu-acct">
+          <Avatar name={data.me.name} size="lg" />
+          <div className="pt">
+            <strong>{data.me.name}</strong>
+            <span>{data.me.email ?? (data.me.demo ? 'Demo persona — no email' : 'Signed in')}</span>
+            <span className="menu-tags">
+              {ROLE_SHORT[role]} · {data.me.demo ? 'Demo account' : 'Real account'}
+              {data.me.area && isPlaceRole ? ` · ${data.me.area}` : ''}
+            </span>
+          </div>
+        </div>
+
+        {isPlaceRole ? (
+          <div className="menu-row">
+            <span>
+              <strong>{role === 'keeper' ? 'Edit collection point' : 'Edit shelter'}</strong>
+              <span className="lr-sub">Name, area, hours and map pin</span>
+            </span>
+            <button
+              type="button"
+              className="btn outline sm auto"
+              onClick={() => {
+                setMenuOpen(false);
+                setEditingSetup(true);
+                window.scrollTo(0, 0);
+              }}
+            >
+              <Icon name="edit" size={15} /> Edit
+            </button>
+          </div>
+        ) : null}
+
+        <div className="menu-row">
+          <span>
+            <strong>Live updates</strong>
+            <span className="lr-sub">
+              {live === 'live'
+                ? 'Connected — the board refreshes as claims move'
+                : live === 'offline'
+                  ? 'Reconnecting…'
+                  : 'Connecting…'}
+            </span>
+          </span>
+          <span className={`live-dot ${live}`} aria-hidden="true" />
+        </div>
+
+        {role === 'organiser' ? (
+          <div className="menu-row">
+            <span>
+              <strong>Release expired leases</strong>
+              <span className="lr-sub">Free any pickup whose 45-minute lease has lapsed</span>
+            </span>
+            <button type="button" className="btn outline sm auto" onClick={() => void sweepNow()}>
+              Release
+            </button>
+          </div>
+        ) : null}
+
+        {mode === 'local' && role === 'organiser' && data.me.demo ? (
+          <div className="menu-row">
+            <span>
+              <strong>Reset demo data</strong>
+              <span className="lr-sub">Demo board back to the start of the night. Hold to confirm.</span>
+            </span>
+            <HoldButton
+              className="btn ghost sm auto"
+              holdMs={800}
+              confirmLabel="Keep holding…"
+              disabled={resetting}
+              onConfirm={() => void resetDemo()}
+            >
+              Reset
+            </HoldButton>
+          </div>
+        ) : null}
+
+        <button type="button" className="btn outline full mt-12" onClick={() => void signOut()}>
+          <Icon name="logout" size={16} /> Sign out
+        </button>
+
+        <div className="role-group-label">Switch to a demo account (one tap)</div>
+        <p className="menu-note mt-0">
+          Demo personas are simulated Delhi accounts. Switching creates a real server session for the persona you pick — real sign-ups
+          are never listed here.
+        </p>
         {ROLE_ORDER.map((r) => {
-          const people = (personas ?? []).filter((p) => p.role === r);
-          if (people.length === 0) return null;
+          const list = personas.filter((p) => p.role === r);
+          if (list.length === 0) return null;
           return (
             <div key={r}>
               <div className="role-group-label">{ROLE_TITLES[r]}</div>
               <div className="role-list">
-                {people.map((p) => {
+                {list.map((p) => {
                   const on = p.userId === data.me.userId;
                   return (
                     <button
                       key={p.userId}
                       type="button"
                       className={`role-item${on ? ' on' : ''}`}
+                      disabled={demoBusy !== null}
                       onClick={() => {
-                        setMenuOpen(false);
-                        if (!on) pickUser(p.userId);
+                        if (on) {
+                          setMenuOpen(false);
+                          return;
+                        }
+                        void switchDemo(p.userId);
                       }}
                     >
                       <Avatar name={p.name} />
                       <span className="pt">
-                        <strong>{p.name}</strong>
+                        <strong>
+                          {p.name} <span className="demo-tag">Demo</span>
+                        </strong>
                         <span>{personaLine(p)}</span>
                       </span>
-                      {on ? <Icon name="check" size={18} className="tick" /> : null}
+                      {demoBusy === p.userId ? (
+                        <span className="pb-spin dark" aria-hidden="true" />
+                      ) : on ? (
+                        <Icon name="check" size={18} className="tick" />
+                      ) : null}
                     </button>
                   );
                 })}
@@ -401,110 +692,17 @@ export default function App() {
         })}
 
         <div className="menu-foot">
-          <div className="menu-row">
-            <span>
-              <strong>Live updates</strong>
-              <span className="lr-sub">
-                {live === 'live'
-                  ? 'Connected — the board refreshes as claims move'
-                  : live === 'offline'
-                    ? 'Reconnecting…'
-                    : 'Connecting…'}
-              </span>
-            </span>
-            <span className={`live-dot ${live}`} aria-hidden="true" />
-          </div>
-          {mode === 'local' ? (
-            <>
-              <div className="menu-row">
-                <span>
-                  <strong>Release expired leases</strong>
-                  <span className="lr-sub">Free any pickup whose 45-minute lease has lapsed</span>
-                </span>
-                <button type="button" className="btn outline sm auto" onClick={sweepNow}>
-                  Release
-                </button>
-              </div>
-              <div className="menu-row">
-                <span>
-                  <strong>Reset demo data</strong>
-                  <span className="lr-sub">Back to the start of the night</span>
-                </span>
-                <button type="button" className="btn ghost sm auto" onClick={resetDemo} disabled={resetting}>
-                  {resetting ? 'Resetting…' : 'Reset'}
-                </button>
-              </div>
-            </>
-          ) : null}
           <p className="menu-note">
             State is stored{' '}
             {mode === 'dynamo'
-              ? 'in Amazon DynamoDB (6 tables, single-region ap-south-1).'
+              ? 'in Amazon DynamoDB (7 tables, single-region ap-south-1).'
               : 'in the local DynamoDB-compatible transaction store — the same rules run on Amazon DynamoDB.'}{' '}
-            Simulated Delhi collection points and shelters, demo data only.
+            Seeded collection points and shelters are simulated demo data; real accounts you create persist on the server.
           </p>
         </div>
       </Sheet>
 
-      <div className="toasts" aria-live="polite">
-        {toasts.map((t) => (
-          <div key={t.id} className={`toast toast-${t.tone}`} role="status">
-            <Icon name={t.tone === 'good' ? 'check' : t.tone === 'bad' || t.tone === 'warn' ? 'alert' : 'info'} size={17} />
-            <span>{t.message}</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function Login({ personas, onPick }: { personas: User[] | null; onPick: (id: string) => void }) {
-  return (
-    <div className="login">
-      <div className="login-brand">
-        <span className="logo big">
-          <Icon name="blanket" size={22} />
-        </span>
-        Blanket Run
-      </div>
-      <h1>Warmth shouldn’t wait on a group chat.</h1>
-      <p className="lead">
-        Donated blankets pile up across the city while shelters ask for specific things. Blanket Run gives volunteers, shelters,
-        collection points and organisers one live picture — and makes sure two volunteers can never claim the same pickup.
-      </p>
-
-      {!personas ? (
-        <div className="mt-16">
-          <Spinner label="Loading demo people…" />
-        </div>
-      ) : (
-        ROLE_ORDER.map((role) => {
-          const people = personas.filter((p) => p.role === role);
-          if (people.length === 0) return null;
-          return (
-            <section className="persona-group" key={role}>
-              <h2>{ROLE_TITLES[role]}</h2>
-              <div>
-                {people.map((p) => (
-                  <button key={p.userId} type="button" className="persona-btn" onClick={() => onPick(p.userId)}>
-                    <Avatar name={p.name} size="lg" />
-                    <span className="pt">
-                      <strong>{p.name}</strong>
-                      <span>{personaLine(p)}</span>
-                    </span>
-                    <Icon name="chevron" size={18} />
-                  </button>
-                ))}
-              </div>
-            </section>
-          );
-        })
-      )}
-
-      <p className="login-foot">
-        Demo data only — simulated Delhi collection points and shelters. Tip: open two browser windows as two volunteers to watch the
-        claim race live. Pick a persona to enter the board.
-      </p>
+      <ToastStack toasts={toasts} />
     </div>
   );
 }

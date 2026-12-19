@@ -47,7 +47,6 @@ function routeKey(from: { lat: number; lng: number }, to: { lat: number; lng: nu
 const routeCache = new Map<string, Promise<RoadRoute>>();
 
 function loadRoadRoute(
-  userId: string,
   from: { lat: number; lng: number },
   to: { lat: number; lng: number },
 ): Promise<RoadRoute> {
@@ -55,7 +54,7 @@ function loadRoadRoute(
   const hit = routeCache.get(key);
   if (hit) return hit;
   const pending = client
-    .route(userId, { lat: from.lat, lng: from.lng }, { lat: to.lat, lng: to.lng })
+    .route({ lat: from.lat, lng: from.lng }, { lat: to.lat, lng: to.lng })
     .then((res) => res.route)
     .catch(() => straightRoute(from, to));
   routeCache.set(key, pending);
@@ -67,7 +66,6 @@ function loadRoadRoute(
  * and an honest "straight-line" label), then swaps to the OSRM driving route when it lands.
  */
 export function useRoadRoute(
-  userId: string,
   from: { lat: number; lng: number },
   to: { lat: number; lng: number },
 ): { route: RoadRoute; loading: boolean } {
@@ -81,17 +79,62 @@ export function useRoadRoute(
 
   useEffect(() => {
     let alive = true;
-    loadRoadRoute(userId, { lat: from.lat, lng: from.lng }, { lat: to.lat, lng: to.lng }).then((route) => {
+    loadRoadRoute({ lat: from.lat, lng: from.lng }, { lat: to.lat, lng: to.lng }).then((route) => {
       if (alive) setState({ key, route });
     });
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, userId]);
+  }, [key]);
 
   if (state && state.key === key) return { route: state.route, loading: false };
   return { route: fallback, loading: true };
+}
+
+/** Public donor route: same OSRM-backed road geometry, but no account needed. */
+export function useDonorRoute(
+  from: { lat: number; lng: number } | null,
+  to: { lat: number; lng: number } | null,
+  pointId: string | null,
+): { route: RoadRoute | null; loading: boolean; error: string | null } {
+  const key = from && to && pointId ? `${routeKey(from, to)}>${pointId}` : '';
+  const [state, setState] = useState<{ key: string; route: RoadRoute | null; error: string | null }>({
+    key: '',
+    route: null,
+    error: null,
+  });
+
+  useEffect(() => {
+    if (!from || !to || !pointId) {
+      setState({ key: '', route: null, error: null });
+      return;
+    }
+    let alive = true;
+    setState({ key, route: null, error: null });
+    client.donor
+      .route({ lat: from.lat, lng: from.lng }, pointId)
+      .then((res) => {
+        if (alive) setState({ key, route: res.route, error: null });
+      })
+      .catch((err) => {
+        if (!alive) return;
+        // Fall back to a straight-line estimate, labelled as such, so the map still helps.
+        setState({
+          key,
+          route: straightRoute(from, to),
+          error: err instanceof Error ? err.message : 'Road routing unavailable',
+        });
+      });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+
+  if (!from || !to || !pointId) return { route: null, loading: false, error: null };
+  if (state.key === key) return { route: state.route, loading: false, error: state.error };
+  return { route: null, loading: true, error: null };
 }
 
 /* ------------------------------ Route geometry ------------------------------ */

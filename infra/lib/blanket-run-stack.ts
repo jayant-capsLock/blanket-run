@@ -18,8 +18,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
  *                 └─ /api/events  SSE stream that watches the Events table
  *                       │
  *                       ▼
- *             6 Amazon DynamoDB tables (on-demand)
- *               Points, Stock, Requests, Claims, Users, Events
+ *             7 Amazon DynamoDB tables (on-demand)
+ *               Points, Stock, Requests, Claims, Users, Sessions, Events
  *
  *   EventBridge rule (every minute) ──► same Lambda: releases expired claim leases
  *
@@ -33,18 +33,20 @@ export class BlanketRunStack extends cdk.Stack {
     // Must match the default TABLE_PREFIX in server/src/store/dynamo.ts.
     const prefix = 'BlanketRun_';
 
-    const tableDefs: { name: string; pk: string; sk?: string }[] = [
+    const tableDefs: { name: string; pk: string; sk?: string; ttl?: string }[] = [
       { name: 'Points', pk: 'pointId' },
       { name: 'Stock', pk: 'pointId', sk: 'sku' },
       { name: 'Requests', pk: 'shelterId', sk: 'requestId' },
       { name: 'Claims', pk: 'claimId' },
       { name: 'Users', pk: 'userId' },
+      // Opaque sessions: pk = sha256(bearer token); expiresAt drives 30-day sign-in lifetime.
+      { name: 'Sessions', pk: 'sessionId', ttl: 'expiresAt' },
       { name: 'Events', pk: 'scopeId', sk: 'eventId' },
     ];
 
     const tables: Record<string, dynamodb.Table> = {};
     for (const def of tableDefs) {
-      tables[def.name] = new dynamodb.Table(this, `${def.name}Table`, {
+      const table = new dynamodb.Table(this, `${def.name}Table`, {
         tableName: `${prefix}${def.name}`,
         partitionKey: { name: def.pk, type: dynamodb.AttributeType.STRING },
         ...(def.sk ? { sortKey: { name: def.sk, type: dynamodb.AttributeType.STRING } } : {}),
@@ -53,7 +55,9 @@ export class BlanketRunStack extends cdk.Stack {
         removalPolicy: cdk.RemovalPolicy.DESTROY,
         deletionProtection: false,
         pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: false },
+        ...(def.ttl ? { timeToLiveAttribute: def.ttl } : {}),
       });
+      tables[def.name] = table;
     }
 
     const api = new lambda.Function(this, 'ApiFunction', {

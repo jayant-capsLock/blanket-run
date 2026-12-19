@@ -426,7 +426,36 @@ function describeEvent(ev: EventRow, names: Map<string, string>): string {
       return `${who} cancelled a request`;
     case 'STOCK_ADDED':
       return `${who} logged ${plural(qty, item)} at a collection point`;
+    case 'USER_JOINED':
+      return `${who} joined Blanket Run as ${ev.meta ? ev.meta.replaceAll('_', ' ') : 'a member'}`;
+    case 'POINT_OPENED':
+    case 'POINT_UPDATED': {
+      const name = metaName(ev.meta);
+      return ev.change === 'POINT_OPENED'
+        ? `${who} opened collection point${name ? ` ${name}` : ''}`
+        : `${who} updated collection point${name ? ` ${name}` : ''}`;
+    }
+    case 'SHELTER_JOINED':
+    case 'SHELTER_UPDATED': {
+      const name = metaName(ev.meta);
+      return ev.change === 'SHELTER_JOINED'
+        ? `${who} set up ${name || 'a shelter'} on the board`
+        : `${who} updated ${name || 'shelter'} details`;
+    }
     default:
       return `${who}: ${ev.change.toLowerCase()}`;
   }
+}
+
+function metaName(meta?: string): string {
+  if (!meta) return '';
+  if (meta.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(meta) as { name?: string; shelterName?: string };
+      return parsed.name ?? parsed.shelterName ?? '';
+    } catch {
+      return '';
+    }
+  }
+  return meta;
 }

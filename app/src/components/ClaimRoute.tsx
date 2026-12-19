@@ -47,7 +47,6 @@ export function routeEta(route: { durationS: number }): string {
  */
 export function ClaimRoutePreview({
   info,
-  userId,
   progress,
   fix = null,
   fixLabel,
@@ -57,7 +56,6 @@ export function ClaimRoutePreview({
   ariaLabel,
 }: {
   info: ClaimRouteInfo;
-  userId: string;
   /** 0–1 status fallback when there is no live GPS fix. */
   progress: number;
   fix?: GeoFix | null;
@@ -68,7 +66,7 @@ export function ClaimRoutePreview({
   liveLabel?: string;
   ariaLabel?: string;
 }) {
-  const { route, loading } = useRoadRoute(userId, info.from, info.to);
+  const { route, loading } = useRoadRoute(info.from, info.to);
   const body = (
     <>
       <RouteMap from={info.from} to={info.to} route={route} progress={progress} fix={fix} fixLabel={fixLabel} height={height} />

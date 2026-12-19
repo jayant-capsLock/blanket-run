@@ -1,56 +1,96 @@
 import type { Store, TxOp } from './store.js';
 import type { PointRow, RequestRow, StockRow, UserRow } from './types.js';
 
-/** Demo data: simulated Delhi collection points and shelters (no real people or organisations). */
+/**
+ * Demo data: simulated Delhi collection points and shelters (no real people or organisations).
+ * Every seeded person is marked `demo: true` so the one-tap demo login only works for these
+ * personas; real accounts created through sign-up never get one-tap access.
+ */
 export async function seedDemo(store: Store, now: number): Promise<void> {
   const hour = 3_600_000;
   const users: UserRow[] = [
-    { userId: 'vol_aarav', role: 'volunteer', name: 'Aarav Sharma', phone: '+91 98xxx 01001', languagePref: 'en' },
-    { userId: 'vol_aarti', role: 'volunteer', name: 'Aarti Verma', phone: '+91 98xxx 01002', languagePref: 'en' },
-    { userId: 'vol_kabir', role: 'volunteer', name: 'Kabir Singh', phone: '+91 98xxx 01003', languagePref: 'hi' },
-    { userId: 'keep_meera', role: 'keeper', name: 'Meera Nair', phone: '+91 98xxx 02001', languagePref: 'en', pointId: 'pt_nss' },
-    { userId: 'keep_rohan', role: 'keeper', name: 'Rohan Gupta', phone: '+91 98xxx 02002', languagePref: 'hi', pointId: 'pt_gurudwara' },
-    { userId: 'keep_imran', role: 'keeper', name: 'Imran Qureshi', phone: '+91 98xxx 02003', languagePref: 'en', pointId: 'pt_lajpat' },
+    { userId: 'vol_aarav', role: 'volunteer', name: 'Aarav Sharma', phone: '+91 98xxx 01001', languagePref: 'en', demo: true },
+    { userId: 'vol_aarti', role: 'volunteer', name: 'Aarti Verma', phone: '+91 98xxx 01002', languagePref: 'en', demo: true },
+    { userId: 'vol_kabir', role: 'volunteer', name: 'Kabir Singh', phone: '+91 98xxx 01003', languagePref: 'hi', demo: true },
+    { userId: 'keep_meera', role: 'keeper', name: 'Meera Nair', phone: '+91 98xxx 02001', languagePref: 'en', pointId: 'pt_nss', demo: true, area: 'North Campus' },
+    { userId: 'keep_rohan', role: 'keeper', name: 'Rohan Gupta', phone: '+91 98xxx 02002', languagePref: 'hi', pointId: 'pt_gurudwara', demo: true, area: 'Kamla Nagar' },
+    { userId: 'keep_imran', role: 'keeper', name: 'Imran Qureshi', phone: '+91 98xxx 02003', languagePref: 'en', pointId: 'pt_lajpat', demo: true, area: 'Lajpat Nagar' },
     {
       userId: 'sh_anjali',
       role: 'shelter',
       name: 'Sister Anjali',
-      phone: '+91 98xxx 03001',
+      phone: '+91 98xxx 03002',
       languagePref: 'en',
       shelterId: 'sh_paharganj',
       shelterName: 'Paharganj Night Shelter',
       lat: 28.6448,
       lng: 77.211,
+      area: 'Paharganj',
+      address: 'Near New Delhi Railway Station, Paharganj, New Delhi 110055',
+      demo: true,
     },
     {
       userId: 'sh_farah',
       role: 'shelter',
       name: 'Farah Khan',
-      phone: '+91 98xxx 03002',
+      phone: '+91 98xxx 03003',
       languagePref: 'en',
       shelterId: 'sh_nizamuddin',
       shelterName: 'Nizamuddin Rain Basera',
       lat: 28.5885,
       lng: 77.253,
+      area: 'Nizamuddin',
+      address: 'Rain Basera, Nizamuddin Basti, New Delhi 110013',
+      demo: true,
     },
     {
       userId: 'sh_dev',
       role: 'shelter',
       name: 'Dev Yadav',
-      phone: '+91 98xxx 03003',
+      phone: '+91 98xxx 03004',
       languagePref: 'hi',
       shelterId: 'sh_kashmere',
       shelterName: 'Kashmere Gate Shelter',
       lat: 28.6675,
       lng: 77.228,
+      area: 'Kashmere Gate',
+      address: 'ISBT Kashmere Gate, New Delhi 110006',
+      demo: true,
     },
-    { userId: 'org_nisha', role: 'organiser', name: 'Nisha Rao', phone: '+91 98xxx 04001', languagePref: 'en' },
+    { userId: 'org_nisha', role: 'organiser', name: 'Nisha Rao', phone: '+91 98xxx 04001', languagePref: 'en', demo: true },
   ];
 
   const points: PointRow[] = [
-    { pointId: 'pt_nss', name: 'NSS Hostel Room 114', area: 'North Campus', lat: 28.6883, lng: 77.209, keeperId: 'keep_meera', openHours: '8 AM – 10 PM' },
-    { pointId: 'pt_gurudwara', name: 'Kamla Nagar Gurdwara', area: 'Kamla Nagar', lat: 28.6869, lng: 77.204, keeperId: 'keep_rohan', openHours: 'Open 24 hours' },
-    { pointId: 'pt_lajpat', name: 'Lajpat Nagar Community Hall', area: 'Lajpat Nagar', lat: 28.5677, lng: 77.2433, keeperId: 'keep_imran', openHours: '9 AM – 9 PM' },
+    {
+      pointId: 'pt_nss',
+      name: 'NSS Hostel Room 114',
+      area: 'North Campus',
+      address: 'NSS Hostel, Chhatra Marg, University of Delhi, North Campus',
+      lat: 28.6883,
+      lng: 77.209,
+      keeperId: 'keep_meera',
+      openHours: '8 AM – 10 PM',
+    },
+    {
+      pointId: 'pt_gurudwara',
+      name: 'Kamla Nagar Gurdwara',
+      area: 'Kamla Nagar',
+      address: 'Gurdwara Road, Kamla Nagar, Delhi 110007',
+      lat: 28.6869,
+      lng: 77.204,
+      keeperId: 'keep_rohan',
+      openHours: 'Open 24 hours',
+    },
+    {
+      pointId: 'pt_lajpat',
+      name: 'Lajpat Nagar Community Hall',
+      area: 'Lajpat Nagar',
+      address: 'Community Hall, Lajpat Nagar II, New Delhi 110024',
+      lat: 28.5677,
+      lng: 77.2433,
+      keeperId: 'keep_imran',
+      openHours: '9 AM – 9 PM',
+    },
   ];
 
   const stock: StockRow[] = [

@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "AWS CDK stack for Blanket Run: 6 DynamoDB tables + one streaming Lambda Function URL.",
+  "description": "AWS CDK stack for Blanket Run: 7 DynamoDB tables + one streaming Lambda Function URL.",
   "scripts": {
     "build:lambda": "node scripts/build-lambda.mjs",
     "synth": "npm run build:lambda && cdk synth",

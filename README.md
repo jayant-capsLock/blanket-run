@@ -1,6 +1,6 @@
 # Blanket Run
 
-**Warmth shouldn't wait.** Blanket Run turns donated blankets and jackets sitting in hostel rooms and community halls into confirmed shelter deliveries on cold nights — with **conflict-safe claiming**, a **live urgency-ranked board**, and an **impact dashboard that only counts what a shelter actually received**.
+**Warmth shouldn't wait.** Blanket Run turns donated blankets and jackets sitting in hostel rooms and community halls into confirmed shelter deliveries on cold nights — with **real accounts and role setup**, **conflict-safe claiming**, a **live urgency-ranked board**, a **no-signup donor map with real street directions**, and an **impact dashboard that only counts what a shelter actually received**.
 
 Built for **WeMakeDevs × AWS Winter Hacks 2026** (Dec 17–20, 2026) by team **hacking2thegate**.
 
@@ -22,13 +22,35 @@ Blanket Run is the shared board those three people look at. Every claim moves st
 
 | Role | Tabs in the app | What they do |
 | --- | --- | --- |
-| **Volunteer** (Aarav, Aarti, Kabir) | Pickups · My claims · Stock | See shelter requests ranked by a transparent cold-night urgency score, pick a donation point, claim exact quantities (45-minute lease), check the pickup → shelter **street map** (OpenStreetMap tiles + OSRM road route preview, *Your route* sheet with stops, opt-in live location and a Google Maps link), collect, deliver, re-route a surplus that the shelter no longer needs, or return it to the point. |
-| **Shelter coordinator** (Dev, Farah, Sister Anjali) | Requests · Arrivals · History | Post what tonight needs, edit quantity/urgency/needed-by, cancel, watch **live volunteer dots** on the Arrivals maps while volunteers opt in to share, and confirm receipt in **Arrivals** so a delivery counts as impact. |
-| **Point keeper** (Meera, Rohan, Imran) | Intake · Handovers · Stock | Count donor drop-offs on steppers in **Intake**, watch reserved pickups in **Handovers**, and see free vs. reserved stock in **Stock**. |
-| **Organiser** (Nisha) | Overview · Shelters · Volunteers | Read-only picture of the whole night: delivered/median/unmet tiles, most urgent unmet requests, the pickup pipeline, live activity, shelter-by-shelter need and volunteer activity. |
-| **Donor** (no account) | — | Walks up to a point; the keeper logs the drop-off in seconds. |
+| **Volunteer** (Aarav, Aarti, Kabir) | Pickups · My claims · Stock | See shelter requests ranked by a transparent cold-night urgency score, search and pick a donation point, claim exact quantities (45-minute lease), check the pickup → shelter **street map** (OpenStreetMap tiles + OSRM road route preview, *Your route* sheet with stops, opt-in live location and a Google Maps link), collect, deliver, re-route a surplus that the shelter no longer needs, or return it to the point. |
+| **Shelter coordinator** (Dev, Farah, Sister Anjali) | Requests · Arrivals · History | Post what tonight needs, edit quantity/urgency/needed-by, cancel, watch **live volunteer dots** on the Arrivals maps while volunteers opt in to share, and confirm receipt in **Arrivals** so a delivery counts as impact. New shelter accounts first set up their shelter name, area, contact and pin on a real map. |
+| **Point keeper** (Meera, Rohan, Imran) | Intake · Handovers · Stock | Count donor drop-offs on steppers in **Intake**, watch reserved pickups in **Handovers**, and see free vs. reserved stock in **Stock**. New keeper accounts first set up their collection point (name, area, open hours, contact and pin on a real map). |
+| **Organiser** (Nisha) | Overview · Shelters · Volunteers | Read-only picture of the whole night: delivered/median/unmet tiles, most urgent unmet requests, the pickup pipeline, live activity, shelter-by-shelter need and volunteer activity. Also sees real sign-ups alongside demo personas. |
+| **Donor / helper** (no account) | — | Open **Donate without an account** for a public street map of every collection point, what shelters still need tonight, search/filter by stock, and road directions from their own GPS location or a pin tapped on the map. No sign-up, no mutation, no personal data. |
 
-The UI is a light, mobile-first column (430 px) with a fixed bottom tab bar per role, sticky top bar with a live dot and role pill, bottom sheets for claim/confirm actions, and a self-hosted Inter variable font. The role pill opens a **Switch demo user** sheet to jump between the 10 seeded personas and, in local mode, release leases or reset the demo.
+The UI is a light, mobile-first column (430 px) with a fixed bottom tab bar per role, sticky top bar with a live dot and role pill, bottom sheets for claim/confirm actions, and a self-hosted Inter variable font. The role pill opens an **origin-aware account sheet** (it grows out of the pill you tapped): your name, email, role and area, **Edit collection point / Edit shelter**, live stream state, **Release expired leases** and, locally, **Reset demo data** (hold-to-confirm), sign out, and a **Switch to a demo account** list to jump between the 10 seeded personas.
+
+### Real accounts, role setup and the donor map
+
+- **Sign up / sign in for real.** Email + password (8+ characters) creates a real account. Passwords are hashed with **scrypt** (64-byte key, random 16-byte salt per user) and verified with `timingSafeEqual`; a dummy hash is burned for unknown emails and for demo personas so timing doesn't leak which emails exist. Sessions are opaque 32-byte random tokens; only their SHA-256 hash is stored in the **Sessions** table with a 30-day expiry (DynamoDB TTL). Clients send `Authorization: Bearer <token>` (SSE uses `?token=`), and sign-out revokes that session only. The API never returns password hashes/salts, and `Users` rows only reach the organiser as sanitized profiles.
+- **Role setup after sign-up.** A new **point keeper** is taken to *Set up your collection point* — name, area, open hours, optional address/phone and a real map pin (Leaflet/OpenStreetMap; tap, drag, or use the browser's own geolocation). Saving creates the `Points` row and links `Users.pointId` in one transaction. A new **shelter coordinator** sets up the shelter's name, area, address, phone and pin (`Users.shelterId`). Both can reopen the form from the account sheet to edit the same record without duplicates. Volunteers and organisers go straight to their board.
+- **Demo personas stay clearly labelled.** The ten seeded accounts are one-tap **DEMO** sign-ins that still get a real server session; they never expose credentials and real sign-ups are never listed there. A real account shows **Real account** in the account sheet. Locally, **Reset demo data** puts the simulated night back to its start while keeping real accounts signed in (their user rows, live sessions, keeper points and stock carry over); it is disabled on DynamoDB.
+- **Donate without an account.** The public donor screen lists citywide shelter needs (aggregated counts only) and every collection point on a Leaflet + OpenStreetMap street map, with search and a stock filter. **Use my location** asks the browser for a genuine GPS fix (always opt-in; no fake coordinates) or the donor taps the map to place a starting pin. Selecting a point requests a real road route from `GET /api/donor/route` (OSRM, cached per warm instance) with distance/ETA and an **Open directions in Google Maps** link; if OSRM is unavailable it draws and labels a straight-line estimate instead. The public endpoints only read aggregate board data — no keeper/shelter identities, emails, phones or account data — and nothing on the screen can mutate state without signing in.
+
+### Motion and interaction details
+
+Small, purposeful interactions make the 430 px board feel physical without getting in the way. Every animation is disabled or shortened under `prefers-reduced-motion` both in CSS and in the React hooks, and every control works with touch, mouse and keyboard:
+
+- **Squash toggle** — stock filter pills on the donor map press in slightly and spring back as the selection changes.
+- **Hold to confirm** — cancelling a shelter request or resetting demo data requires holding a button for 850 ms (Space/Enter works too); a fill sweeps across and releasing early cancels.
+- **Magnetic button** — primary CTAs (auth submit, setup save, donor locate, claim/deliver) lean a few pixels toward the pointer, then settle back.
+- **Tap pill glide** — one pill slides between auth tabs, role pickers and bottom tabs instead of jump-cutting.
+- **Skeleton handoff** — boards and persona lists shimmer while loading, then cross-fade into real content.
+- **Button to progress** — auth, setup, post-request, save-stock and add-stock submits turn into a progress bar and a brief success state.
+- **Origin-aware menu** — the account sheet scales from the exact role pill you tapped.
+- **Search expand** — search icons expand into a real input inline (Esc collapses and clears), filtering pickups or collection points as you type.
+- **Velocity tilt** — large cards (donor points, the lead pickup) tilt slightly with fast pointer movement; mouse only, off on touch and reduced motion.
+- **Liquid button** — primary claim, deliver, confirm-receipt and donor-locate buttons carry a slow liquid sheen and busy fill while saving.
 
 Everyone gets the same live board: changes stream to open tabs in real time (SSE locally, Event-table-backed SSE on Lambda), with a 30-second poll as a safety net.
 
@@ -93,16 +115,19 @@ More screenshots: [choose a demo user](docs/screenshots/role-switch.jpg) · [cla
 
 ```
 ┌──────────────────────────── Browser (React 18 + Vite) ─────────────────────────────┐
+│  Auth (real sign-up/in, role setup, demo accounts) · Account sheet (origin-aware)   │
 │  Volunteer pickups · Shelter requests/arrivals · Keeper intake · Organiser overview │
-│  Bottom sheets for claim/confirm · role pill to switch persona · 430 px column       │
-│  Leaflet + OSM tiles · OSRM geometry via /api/route · opt-in watchPosition GPS       │
-│  EventSource(/api/events) for live refresh   ·   self-hosted Inter                   │
+│  Public Donor map (no account) · Bottom sheets for claim/confirm · 430 px column     │
+│  Leaflet + OSM tiles · OSRM geometry via /api/route & /api/donor/route · opt-in GPS  │
+│  EventSource(/api/events?token=) for live refresh   ·   self-hosted Inter            │
 └───────────────────────────────────┬─────────────────────────────────────────────────┘
-                                    │  same-origin HTTP + SSE
+                                    │  same-origin HTTP + SSE  (Authorization: Bearer)
 ┌───────────────────────────────────▼─────────────────────────────────────────────────┐
 │  AWS Lambda  (Node 22, arm64)  behind a Function URL with RESPONSE_STREAM           │
 │    /              serves the built React app                                        │
-│    /api/*         JSON API (server/src/http/router.ts)                              │
+│    /api/auth/*    scrypt sign-up/in, hashed session tokens, demo persona sessions   │
+│    /api/donor/*   public collection points + road route (no account, read-only)     │
+│    /api/*         JSON API (server/src/http/router.ts, Bearer session required)     │
 │    /api/route     cached OSRM driving geometry (straight-line fallback)             │
 │    /api/events    SSE hello + watches the Events table, nudges boards on change     │
 └───────────────────────────────────┬─────────────────────────────────────────────────┘
@@ -110,7 +135,7 @@ More screenshots: [choose a demo user](docs/screenshots/role-switch.jpg) · [cla
 ┌───────────────────────────────────▼─────────────────────────────────────────────────┐
 │  Amazon DynamoDB (on-demand)                                                        │
 │    Points(pointId) · Stock(pointId, sku) · Requests(shelterId, requestId)           │
-│    Claims(claimId) · Users(userId) · Events(scopeId, eventId)                       │
+│    Claims(claimId) · Users(userId) · Sessions(sessionId, TTL) · Events(scopeId, eventId) │
 └─────────────────────────────────────────────────────────────────────────────────────┘
         ▲
         │  EventBridge rule (every minute) ──► Lambda: release expired claim leases
@@ -158,13 +183,14 @@ npm run install:all      # server + app + root (concurrently)
 npm run dev              # API http://localhost:8787 · web http://localhost:5173
 ```
 
-Open http://localhost:5173 and pick a persona (e.g. **Aarav Sharma**, volunteer) — you land on tonight's ranked pickups.
+Open http://localhost:5173 and you land on the account screen: **sign in** or **create a real account** (choose Volunteer, Shelter, Point keeper or Organiser — keepers and shelters set up their place on the map next), tap a clearly-labelled **demo account** (e.g. **Aarav Sharma**, volunteer) for one-tap access to tonight's ranked pickups, or choose **Donate without an account** to open the public donor map.
 
-- The API seeds itself on first start with **10 personas** (3 volunteers, 3 shelter coordinators, 3 collection-point keepers, 1 organiser), 3 Delhi collection points, stock, and 5 shelter requests. Data is in memory: restart the API, or open the role pill → **Switch demo user** → **Reset demo data** (local mode only) to get a clean night.
-- Try the conflict yourself: open two tabs as two volunteers (different personas — each tab keeps its own `localStorage`), both open the **6 adult blankets for Kashmere Gate Shelter** card and the claim sheet, and hit **Claim 6 adult blankets** in both at nearly the same time. One gets the lease; the other's sheet flips to *the request moved while you were choosing* → **See next closest pickup** → *Just taken* with alternatives. Keep both tabs visible to watch the live updates.
-- Switch personas with the role pill in the top bar: **Dev Yadav** (Kashmere Gate Shelter) posts/edits requests and confirms arrivals; **Meera Nair** (NSS Hostel Room 114) counts drop-offs in Intake; **Nisha Rao** (organiser) watches the overview update live.
+- The API seeds itself on first start with **10 demo personas** (3 volunteers, 3 shelter coordinators, 3 collection-point keepers, 1 organiser), 3 Delhi collection points, stock, and 5 shelter requests. Local data is in memory: restart the API, or open the role pill → account sheet → **Reset demo data** (hold; local mode only) to put the demo night back to its start. Real accounts signed up locally keep their sessions, keeper points and stock across a reset.
+- Try the conflict yourself: open two **separate browser profiles** (for example a normal window and a private/incognito window, since a session token lives in that profile's `localStorage`) as two different volunteers, open the first **Most urgent** pickup (**10 adult blankets for Paharganj Night Shelter**) and the claim sheet in both, and hit **Claim** in both at nearly the same time. One gets the lease; the other's sheet flips to *the request moved while you were choosing* → **See next closest pickup** → *Just taken* with alternatives. Keep both tabs visible to watch the live updates.
+- Switch between demo personas with the account sheet in the top bar: **Sister Anjali** (Paharganj Night Shelter) posts/edits/cancels requests and confirms arrivals; **Imran Qureshi** (Lajpat Nagar) logs drop-offs in Intake or adds stock; **Nisha Rao** (organiser) watches the overview update live. Use **Edit** in the account sheet to move a keeper's point or shelter pin.
+- Try a real account: **Create account** as a Point keeper or Shelter, complete the map setup, sign out, and sign back in with the same email and password. Wrong passwords and duplicate emails are rejected by the server, not the UI.
 - Weather comes from Open-Meteo; set `WEATHER=off` to use the 5 °C estimate (the UI labels which one is in use).
-- Maps load OpenStreetMap tiles in the browser and road geometry from OSRM through `/api/route`; set `ROUTING=off` to skip outbound OSRM calls and draw the labelled straight-line fallback. To try live location locally, open a volunteer's **My claims → route sheet → Share live location**, allow the browser prompt, then switch to the receiving shelter (e.g. Sister Anjali) and open **Arrivals**. Localhost is a secure context, so browser geolocation works.
+- Maps load OpenStreetMap tiles in the browser and road geometry from OSRM through `/api/route` (signed in) and `/api/donor/route` (public); set `ROUTING=off` to skip outbound OSRM calls and draw the labelled straight-line fallback. To try live location locally, open a volunteer's **My claims → route sheet → Share live location**, allow the browser prompt, then switch to the receiving shelter (e.g. Sister Anjali) and open **Arrivals**. Localhost is a secure context, so browser geolocation works.
 
 **Single-process production-style run** (server serves the built app too):
 
@@ -176,12 +202,12 @@ npm start                # http://localhost:8787 serves UI + API
 ### Tests
 
 ```bash
-npm test                 # 17 tests: 15 domain + 2 DynamoDB transaction-retry tests
-npm run smoke            # 29 HTTP end-to-end checks against http://localhost:8787 (or set API_URL)
+npm test                 # 25 tests: 15 domain + 2 DynamoDB transaction-retry + 8 auth/onboarding/donor tests
+npm run smoke            # 59 HTTP end-to-end checks against http://localhost:8787 (or set API_URL)
 ```
 
-- `npm test` covers: 25-way claim race (1 winner, 24 useful conflicts with full-quantity alternatives), idempotent token, edit-vs-claim race, expiry + collect race, full happy path with authorization, mid-route cut → surplus → reroute/return, cancel, reopen, keeper stock, urgency ordering, live-location authorization/privacy/clearing, and `DynamoStore` retrying a `TransactionConflict` cancellation while not retrying a real `ConditionalCheckFailed`.
-- `npm run smoke` drives a running server over public HTTP only: root HTML, race, conflict payload, double-tap idempotency, wrong-volunteer and wrong-shelter auth, route geometry and fallback, live-location privacy across roles and clearing on stop/deliver, post/cancel request, keeper stock, dashboard count, SSE hello. It mutates data, so reset the local demo afterwards.
+- `npm test` covers the 25-way claim race (1 winner, 24 conflicts with full-quantity alternatives), idempotent token, edit-vs-claim and cancel-vs-claim races, expiry + collect race, full happy path with authorization, mid-route cut → surplus → reroute/return, cancel, reopen, keeper stock, urgency ordering, live-location privacy/clearing, `DynamoStore` retrying a `TransactionConflict` but not a real `ConditionalCheckFailed`, and real auth: scrypt hashing/salts, wrong password/duplicate email/weak password rejection, demo-only one-tap login, hashed session storage + logout revocation, keeper point setup/edit, shelter setup, donor-board privacy and aggregate needs.
+- `npm run smoke` drives a running server over public HTTP only: root HTML, demo persona privacy, public donor board/route/proxy limits, Bearer session checks (no old `x-user-id`), real sign-up/sign-in/logout and session isolation, keeper + shelter setup, race + conflict payload, double-tap idempotency, wrong-volunteer/wrong-shelter auth, route geometry/fallback, live-location privacy and clearing, requests/stock/dashboard, and authenticated SSE hello. It creates uniquely-named test accounts and mutates data, so reset the local demo afterwards (on AWS wipe/reseed the tables before recording).
 
 ### Run against DynamoDB Local (optional)
 
@@ -199,7 +225,7 @@ $env:STORE="dynamo"; npx --prefix server tsx server/src/server.ts
 
 ## Deploy to AWS
 
-The whole app is one CDK stack: **6 on-demand DynamoDB tables + 1 Node 22 Lambda behind a Function URL with response streaming + an EventBridge rule that sweeps expired leases every minute**. The Function URL serves the React app, the JSON API and the SSE stream from one origin, so there is no CORS setup, no API Gateway, and no separate static host to configure.
+The whole app is one CDK stack: **7 on-demand DynamoDB tables (Points, Stock, Requests, Claims, Users, Sessions, Events) + 1 Node 22 Lambda behind a Function URL with response streaming + an EventBridge rule that sweeps expired leases every minute**. The Function URL serves the React app, the JSON API and the SSE stream from one origin, so there is no CORS setup, no API Gateway, and no separate static host to configure.
 
 ```bash
 npm run install:infra    # installs aws-cdk + aws-cdk-lib in infra/
@@ -215,7 +241,9 @@ npm run deploy           # builds the web app + Lambda bundle, then `cdk deploy`
 | `HealthUrl` | Should return `{"ok":true,"mode":"dynamo",...}` |
 | `FunctionName`, `TableNames` | For the console / demo video |
 
-First API request seeds the tables (`seedIfEmpty`); unlike local mode, **Reset demo data** is disabled against DynamoDB. Tear everything down with `npm --prefix infra run destroy`.
+First API request seeds the demo personas and tables (`seedIfEmpty`); unlike local mode, **Reset demo data** is disabled against DynamoDB. Tear everything down with `npm --prefix infra run destroy`.
+
+> The smoke suite signs up real test accounts (unique `smoke.*@example.com` emails) and runs a 6-way claim race, so run it against a fresh deployment — or wipe and reseed all seven tables — before recording the demo. Real sign-ups created through the UI are stored in DynamoDB `Users`; only demo personas appear on the public sign-in list.
 
 Check the deployment with the same smoke suite:
 
@@ -231,7 +259,7 @@ API_URL=https://<id>.lambda-url.ap-south-1.on.aws npx --prefix server tsx server
 | --- | --- | --- | --- |
 | `PORT` | `8787` | `server.ts` | Local HTTP port |
 | `STORE` | local memory | `server.ts` | Set to `dynamo` to use the DynamoDB adapter |
-| `TABLE_PREFIX` | `BlanketRun_` | DynamoDB | Prefix for the six table names (must match CDK) |
+| `TABLE_PREFIX` | `BlanketRun_` | DynamoDB | Prefix for the seven table names (must match CDK) |
 | `AWS_REGION` | `ap-south-1` | DynamoDB | Region of the tables |
 | `DYNAMODB_ENDPOINT` | — | DynamoDB | Point the adapter at DynamoDB Local |
 | `WEATHER` | Open-Meteo | all | `off` disables live forecast (falls back to 5 °C estimate) |
@@ -244,16 +272,24 @@ API_URL=https://<id>.lambda-url.ap-south-1.on.aws npx --prefix server tsx server
 
 ### API
 
-All routes are JSON under `/api`. Auth is a demo stand-in: send `x-user-id: <persona>` (or `?userId=`); swap for Cognito before real-world use.
+All routes are JSON under `/api`. Everything except health, the demo persona list, the auth endpoints and the public donor read endpoints requires `Authorization: Bearer <token>` from sign-up, sign-in or a demo login. Tokens are stored client-side in `localStorage` (`blanketrun.token`) and sent as a header (or `?token=` for SSE); a 401 clears the token and returns to the account screen. The old `x-user-id` demo header and `?userId=` query are no longer accepted.
 
 | Method & path | Who | What |
 | --- | --- | --- |
 | `GET /api/health` | anyone | Mode (`local`/`dynamo`) and server time |
-| `GET /api/personas` | anyone | Seeded demo users for the login picker |
-| `GET /api/events` | anyone | SSE stream: `hello`, then `change` events |
-| `GET /api/bootstrap` | any persona | Points + stock, scored requests, claims, activity, dashboard; live-location fields are included only for the carrying volunteer and the receiving shelter, and never for finished pickups |
-| `GET /api/dashboard` | any persona | Impact metrics |
-| `GET /api/route` | any persona | `fromLat,fromLng,toLat,toLng` → `{route:{source:'osrm'\|'straight-line', distanceM, durationS, path}}`; cached per warm instance |
+| `GET /api/personas` | anyone | Seeded **demo-only** personas for the one-tap list (no credentials, no real accounts) |
+| `POST /api/auth/signup` | anyone | `{name, email, password, role, phone?}` → `201 {token, user}`; scrypt hash + new session |
+| `POST /api/auth/signin` | anyone | `{email, password}` → `{token, user}`; uniform error on wrong email/password |
+| `POST /api/auth/demo` | anyone | `{userId}` → one-tap session for a seeded demo persona only (`DEMO_UNAVAILABLE` otherwise) |
+| `GET /api/auth/me` | any session | Sanitized current profile |
+| `POST /api/auth/logout` | any session | Revokes that session token only |
+| `GET /api/donor/points` | anyone (no account) | Collection points with stock + citywide needs aggregated by item; no personal data |
+| `GET /api/donor/route` | anyone (no account) | `fromLat,fromLng,toPointId` → road route to a known collection point (same OSRM proxy/fallback) |
+| `POST /api/setup` | keeper / shelter | Creates or updates the actor's own collection point (`pointName, openHours, area, address?, phone?, lat, lng`) or shelter (`shelterName, area, address?, phone?, lat, lng`) |
+| `GET /api/events` | any session (`?token=`) | SSE stream: `hello`, then `change` events; 401 without a valid session |
+| `GET /api/bootstrap` | any session | Sanitized `me`, points + stock, scored requests, claims, activity, dashboard, and `people` (all users, organiser only); live-location fields only for the carrying volunteer and the receiving shelter |
+| `GET /api/dashboard` | any session | Impact metrics |
+| `GET /api/route` | any session | `fromLat,fromLng,toLat,toLng` → `{route:{source:'osrm'\|'straight-line', distanceM, durationS, path}}`; cached per warm instance |
 | `POST /api/claims` | volunteer | `{pointId, sku, shelterId, requestId, qty, clientToken}` → `201 {claim, idempotent}` or `409` with `details` + `alternatives` |
 | `POST /api/claims/:id/collect` | owning volunteer | `CLAIMED → COLLECTED` |
 | `POST /api/claims/:id/deliver` | owning volunteer | `COLLECTED → DELIVERED`; also clears any shared live location |
@@ -261,12 +297,12 @@ All routes are JSON under `/api`. Auth is a demo stand-in: send `x-user-id: <per
 | `POST /api/claims/:id/confirm` | receiving shelter | `DELIVERED → CONFIRMED` |
 | `POST /api/claims/:id/reroute` | owning volunteer | Move a surplus claim to `{shelterId, requestId}` |
 | `POST /api/claims/:id/return` | owning volunteer | Return a surplus claim to its point |
-| `POST /api/stock` | keeper | `{pointId, category, size, qty}` log a donor drop-off |
+| `POST /api/stock` | keeper | `{pointId, category, size, qty}` log a donor drop-off (own point only) |
 | `POST /api/requests` | shelter | `{category, size, qtyNeeded, urgency, neededBy, note?}` |
 | `PATCH /api/requests/:id` | owning shelter | Edit `qtyNeeded`/`urgency`/`neededBy`/`note`; reconciles claims in the same transaction |
 | `POST /api/requests/:id/cancel` | owning shelter | Cancel; releases held claims in the same transaction |
-| `POST /api/admin/sweep` | any persona | Run the expiry sweep now (demo button) |
-| `POST /api/admin/reset` | any persona | Reset to seed — local mode only |
+| `POST /api/admin/sweep` | organiser | Run the expiry sweep now |
+| `POST /api/admin/reset` | organiser | Reset demo data — local mode only (`NOT_LOCAL` on DynamoDB) |
 
 ---
 
@@ -275,28 +311,34 @@ All routes are JSON under `/api`. Auth is a demo stand-in: send `x-user-id: <per
 ```
 app/                 React 18 + Vite 6 single-page app (no UI kit; hand-written CSS)
   public/fonts/      self-hosted Inter variable font
-  src/styles.css     light mobile-first design system (tokens, cards, sheets, tabs, map pins, steppers)
+  src/api.ts         Bearer-token client (localStorage blanketrun.token) + typed endpoints
+  src/styles.css     light mobile-first design system (tokens, cards, sheets, tabs, map pins, motion, reduced-motion rules)
   src/route.ts       road-route cache, Leaflet geometry maths, opt-in geolocation watcher
-  src/components/    VolunteerView, ShelterView, KeeperView, OrganiserView, RouteMap (Leaflet), ClaimRoute, shared ui
+  src/components/    AuthScreen, SetupView, DonorView (public map), DonorMap, PinPicker,
+                     VolunteerView, ShelterView, KeeperView, OrganiserView, RouteMap, ClaimRoute,
+                     ui.tsx (motion primitives: GlideTabs, SquashToggle, HoldButton, Magnetic,
+                     ProgressButton, LiquidButton, ExpandableSearch, Sheet, Skeleton, useVelocityTilt)
 server/
-  src/domain/        claims.ts, requests.ts, stock.ts, dashboard.ts, urgency.ts, weather.ts
+  src/domain/        auth.ts (scrypt passwords, hashed sessions, role setup), claims.ts, requests.ts,
+                     stock.ts, dashboard.ts, urgency.ts, weather.ts
   src/routing.ts     OSRM proxy with warm-instance cache and straight-line fallback
+  src/seed.ts        simulated demo personas, points, stock, requests
   src/store.ts       Store interface + LocalStore (DynamoDB-shaped transactions)
   src/store/dynamo.ts DynamoStore (TransactWriteItems)
   src/service.ts     Read models, conflict alternatives, location privacy filter, orchestration
-  src/http/router.ts Transport-neutral API router
+  src/http/router.ts Transport-neutral API router (Bearer auth, public donor/auth routes)
   src/server.ts      Local Node HTTP server + SSE broadcast + sweeper
   src/lambda.ts      Lambda Function URL handler (API + SSE watcher + static web)
   scripts/           smoke.ts (HTTP end-to-end), create-tables.ts
-  src/tests/         domain.test.ts
-infra/               AWS CDK stack (6 DynamoDB tables + streaming Lambda Function URL)
+  src/tests/         domain.test.ts, dynamo-retry.test.ts, auth.test.ts
+infra/               AWS CDK stack (7 DynamoDB tables + streaming Lambda Function URL + lease sweep rule)
 docs/                writeup.md, demo-script.md, screenshots/
 research/            desk research brief + spec review notes (written during the event)
 ```
 
 ## What's deliberately not built yet
 
-Kept out to make the must-haves solid first: real authentication (Cognito), photo intake, WhatsApp share links, in-app turn-by-turn navigation (the route sheet opens directions in Google Maps), background location (sharing works only while the volunteer keeps the My claims tab open and stops when they leave it), offline map tiles or an AWS basemap such as Amazon Location Service (Leaflet + OpenStreetMap tiles + OSRM keep the demo keyless), Hindi/Bengali UI, and a Strands-agent dispatcher that suggests which shelter a surplus should go to. The data model already carries `lat`/`lng`/`createdAt` on requests and points, `languagePref` on users, and an `Events` table, so each is an additive change rather than a rewrite.
+Kept out to make the must-haves solid first: production identity extras (email verification, password reset, MFA, sign-in rate limiting/lockout, or swapping the local scrypt auth for Cognito), photo intake, WhatsApp share links, in-app turn-by-turn navigation (the route sheet opens directions in Google Maps), background location (sharing works only while the volunteer keeps the My claims tab open and stops when they leave it), offline map tiles or an AWS basemap such as Amazon Location Service (Leaflet + OpenStreetMap tiles + OSRM keep the demo keyless), Hindi/Bengali UI, and a Strands-agent dispatcher that suggests which shelter a surplus should go to. The data model already carries `lat`/`lng`/`createdAt` on requests and points, `languagePref` on users, and an `Events` table, so each is an additive change rather than a rewrite.
 
 ## AI tools used
 
@@ -305,6 +347,6 @@ See [docs/writeup.md](docs/writeup.md#ai-tools-used) for the full list and how e
 ## Hackathon notes
 
 - Everything in this repository was written inside the Winter Hacks 2026 build window (Dec 17–20, 2026).
-- The seeded people, shelters and collection points are simulated demo data, not real organisations or donors.
+- The seeded people, shelters and collection points are simulated demo data, not real organisations or donors. Real accounts people create in the app are stored in DynamoDB `Users` with scrypt password hashes and a random salt; sessions store only a SHA-256 hash of the bearer token, and neither hashes nor salts are ever returned by the API. Only demo personas are listed publicly.
 - Free tier / credits: on-demand DynamoDB tables and one 256 MB Lambda; no always-on resources. `cdk destroy` removes everything.
-- Map data © OpenStreetMap contributors, routing by the public OSRM demo server (cached; override with `OSRM_URL`), weather by Open-Meteo, directions link by Google Maps. Live location is real browser geolocation, opt-in per pickup, and shown only to the carrying volunteer and the receiving shelter.
+- Map data © OpenStreetMap contributors, routing by the public OSRM demo server (cached; override with `OSRM_URL`), weather by Open-Meteo, directions link by Google Maps. Live location is real browser geolocation, opt-in per pickup, and shown only to the carrying volunteer and the receiving shelter. The public donor map uses the same tiles/routing and never exposes account or contact data.

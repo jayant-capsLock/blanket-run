@@ -12,7 +12,7 @@ import type { GeoFix } from '../route';
 import type { Category, ClaimDTO, RequestDTO } from '../types';
 import { ClaimRoutePreview, routeForClaim } from './ClaimRoute';
 import type { ViewProps } from './props';
-import { Badge, EmptyState, Icon, Sheet, Stepper, Track } from './ui';
+import { Badge, EmptyState, HoldButton, Icon, LiquidButton, Magnetic, ProgressButton, Sheet, Stepper, Track } from './ui';
 
 const HOUR = 3_600_000;
 
@@ -76,10 +76,10 @@ function ShelterRequests({ data, userId, clock, refresh, notify }: ShelterBasePr
   const sized = cat === 'BLANKET' || cat === 'JACKET';
   const effSize = sized ? size : 'free';
 
-  async function create() {
+  async function create(): Promise<boolean> {
     setBusy('new');
     try {
-      await client.createRequest(userId, {
+      await client.createRequest({
         category: cat,
         size: effSize,
         qtyNeeded: qty,
@@ -91,8 +91,10 @@ function ShelterRequests({ data, userId, clock, refresh, notify }: ShelterBasePr
       setQty(10);
       notify('Request posted. Volunteers can now claim pickups for it.', 'good');
       await refresh();
+      return true;
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not post request', 'bad');
+      return false;
     } finally {
       setBusy(null);
     }
@@ -211,9 +213,11 @@ function ShelterRequests({ data, userId, clock, refresh, notify }: ShelterBasePr
           />
         </label>
 
-        <button type="button" className="btn primary" disabled={busy === 'new'} onClick={create}>
-          {busy === 'new' ? 'Posting…' : 'Post request'}
-        </button>
+        <Magnetic block>
+          <ProgressButton onClick={create} disabled={busy === 'new'} loadingLabel="Posting…" successLabel="Request posted">
+            Post request
+          </ProgressButton>
+        </Magnetic>
       </section>
 
       <h2 className="sec">Open requests</h2>
@@ -274,10 +278,10 @@ function ShelterRequestCard({
   const coveredPct = r.qtyNeeded > 0 ? ((r.delivered + r.committed) / r.qtyNeeded) * 100 : 0;
   const overdue = r.neededBy < clock && r.remaining > 0;
 
-  async function save(patch: { qtyNeeded?: number; urgency?: 'urgent' | 'normal' }, key: string) {
+  async function save(patch: { qtyNeeded?: number; urgency?: 'urgent' | 'normal' }, key: string): Promise<boolean> {
     setBusy(key);
     try {
-      const res = await client.editRequest(userId, r.requestId, { shelterId: r.shelterId, ...patch });
+      const res = await client.editRequest(r.requestId, { shelterId: r.shelterId, ...patch });
       const parts: string[] = [];
       if (res.surplusClaimIds.length > 0) {
         parts.push(
@@ -290,9 +294,11 @@ function ShelterRequestCard({
       notify(parts.length ? `Request updated — ${parts.join('; ')}.` : 'Request updated.', 'good');
       setQtyDraft(null);
       await refresh();
+      return true;
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not update request', 'bad');
       await refresh();
+      return false;
     } finally {
       setBusy(null);
     }
@@ -301,7 +307,7 @@ function ShelterRequestCard({
   async function cancel() {
     setBusy(`${r.requestId}:cancel`);
     try {
-      const res = await client.cancelRequest(userId, r.requestId, r.shelterId);
+      const res = await client.cancelRequest(r.requestId, r.shelterId);
       notify(
         res.surplusClaimIds.length
           ? 'Request cancelled. A volunteer already carrying items has been asked to take them to the next shelter.'
@@ -353,14 +359,15 @@ function ShelterRequestCard({
       </div>
 
       {draft !== r.qtyNeeded ? (
-        <button
-          type="button"
+        <ProgressButton
           className="btn primary sm"
           disabled={busy !== null}
           onClick={() => save({ qtyNeeded: draft }, `${r.requestId}:qty`)}
+          loadingLabel="Saving…"
+          successLabel="Saved"
         >
-          {busy === `${r.requestId}:qty` ? 'Saving…' : `Save new need of ${draft}`}
-        </button>
+          {`Save new need of ${draft}`}
+        </ProgressButton>
       ) : null}
 
       <div className="btn-row">
@@ -401,10 +408,17 @@ function ShelterRequestCard({
           <button type="button" className="btn ghost" onClick={() => setConfirmCancel(false)}>
             Keep request
           </button>
-          <button type="button" className="btn danger-solid" disabled={busy !== null} onClick={cancel}>
-            {busy === `${r.requestId}:cancel` ? 'Cancelling…' : 'Yes, cancel request'}
-          </button>
+          <HoldButton
+            className="btn danger-solid"
+            holdMs={850}
+            confirmLabel="Keep holding to cancel…"
+            disabled={busy !== null}
+            onConfirm={() => void cancel()}
+          >
+            {busy === `${r.requestId}:cancel` ? 'Cancelling…' : 'Hold to cancel request'}
+          </HoldButton>
         </div>
+        <p className="form-note center">Hold the button for a moment so nobody cancels a shelter request by accident.</p>
       </Sheet>
     </article>
   );
@@ -432,7 +446,7 @@ function ShelterArrivals({ data, userId, clock, refresh, notify }: ShelterBasePr
   async function confirm(c: ClaimDTO) {
     setBusy(c.claimId);
     try {
-      await client.confirm(userId, c.claimId);
+      await client.confirm(c.claimId);
       notify(`Receipt confirmed for ${plural(c.qtyForRequest, c.itemLabel.toLowerCase())}. Thank you!`, 'good');
       await refresh();
     } catch (err) {
@@ -488,9 +502,17 @@ function ShelterArrivals({ data, userId, clock, refresh, notify }: ShelterBasePr
                     {c.surplus > 0 ? ` · ${c.surplus} extra re-routed elsewhere` : ''}
                   </span>
                 </div>
-                <button type="button" className="btn primary" disabled={busy !== null} onClick={() => confirm(c)}>
-                  {busy === c.claimId ? 'Confirming…' : 'Confirm receipt'}
-                </button>
+                <Magnetic block>
+                  <LiquidButton
+                    variant="solid"
+                    onClick={() => void confirm(c)}
+                    busy={busy === c.claimId}
+                    busyLabel="Confirming…"
+                    disabled={busy !== null}
+                  >
+                    Confirm receipt
+                  </LiquidButton>
+                </Magnetic>
               </article>
             );
           })}
@@ -548,7 +570,6 @@ function ShelterArrivals({ data, userId, clock, refresh, notify }: ShelterBasePr
                   {info ? (
                     <ClaimRoutePreview
                       info={info}
-                      userId={userId}
                       progress={c.status === 'CLAIMED' ? 0 : 0.5}
                       fix={fix}
                       fixLabel={fix ? `${c.volunteerName.split(' ')[0]} · live` : undefined}

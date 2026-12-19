@@ -122,7 +122,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (method === 'OPTIONS') {
     res.writeHead(204, {
       'access-control-allow-origin': origin,
-      'access-control-allow-headers': 'content-type, x-user-id',
+      'access-control-allow-headers': 'content-type, authorization',
       'access-control-allow-methods': 'GET, POST, PATCH, OPTIONS',
       'access-control-max-age': '600',
     });
@@ -132,6 +132,14 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   res.setHeader('access-control-allow-origin', origin);
 
   if (pathname === '/api/events' && method === 'GET') {
+    // EventSource cannot send headers, so this one route carries the session token in the
+    // query string. It is validated like any other bearer token; no token, no stream.
+    const token = url.searchParams.get('token') ?? undefined;
+    const user = token ? await service.actorForToken(token) : undefined;
+    if (!user) {
+      send(res, 401, { ok: false, error: { code: 'UNAUTHENTICATED', message: 'Sign in to continue' } });
+      return;
+    }
     sseHandler(req, res);
     return;
   }

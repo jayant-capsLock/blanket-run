@@ -40,16 +40,36 @@ export interface UserRow extends Row {
   pointId?: string; // keepers
   shelterId?: string; // shelter coordinators
   shelterName?: string;
+  lat?: number;
+  lng?: number;
+  area?: string;
+  address?: string;
+  /** True only for the seeded demo personas that the sign-in screen offers as one-tap demo accounts. */
+  demo?: boolean;
+  /** Set for real accounts created with email + password. Never returned by the API. */
+  passwordHash?: string;
+  passwordSalt?: string;
+  createdAt?: number;
+}
+
+export interface SessionRow extends Row {
+  /** sha256(token) — the raw bearer token is never stored. */
+  sessionId: string;
+  userId: string;
+  createdAt: number;
+  expiresAt: number;
 }
 
 export interface PointRow extends Row {
   pointId: string;
   name: string;
   area: string;
+  address?: string;
   lat: number;
   lng: number;
   keeperId: string;
   openHours: string;
+  createdAt?: number;
 }
 
 export interface StockRow extends Row {

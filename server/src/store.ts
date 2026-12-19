@@ -1,6 +1,6 @@
 import type { Row } from './types.js';
 
-export type TableName = 'Points' | 'Stock' | 'Requests' | 'Claims' | 'Users' | 'Events';
+export type TableName = 'Points' | 'Stock' | 'Requests' | 'Claims' | 'Users' | 'Events' | 'Sessions';
 
 export const TABLE_KEYS: Record<TableName, { pk: string; sk?: string }> = {
   Points: { pk: 'pointId' },
@@ -9,6 +9,7 @@ export const TABLE_KEYS: Record<TableName, { pk: string; sk?: string }> = {
   Claims: { pk: 'claimId' },
   Users: { pk: 'userId' },
   Events: { pk: 'scopeId', sk: 'eventId' },
+  Sessions: { pk: 'sessionId' },
 };
 
 export type CondOp = '=' | '<>' | '<' | '<=' | '>' | '>=' | 'exists' | 'notExists';

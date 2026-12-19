@@ -1,4 +1,4 @@
-// Creates the six Blanket Run tables (idempotent). The CDK stack creates the same tables
+// Creates the seven Blanket Run tables (idempotent). The CDK stack creates the same tables
 // when you deploy with `npm --prefix infra run deploy`; this script is for DynamoDB Local
 // and for anyone running the server without CDK.
 //
@@ -42,4 +42,4 @@ for (const [name, keys] of Object.entries(TABLE_KEYS) as [TableName, { pk: strin
   await waitUntilTableExists({ client, maxWaitTime: 60 }, { TableName: tableName });
   console.log(`created ${tableName}`);
 }
-console.log(`ready: 6 tables with prefix "${prefix}"${endpoint ? ` at ${endpoint}` : ''}`);
+console.log(`ready: 7 tables with prefix "${prefix}"${endpoint ? ` at ${endpoint}` : ''}`);

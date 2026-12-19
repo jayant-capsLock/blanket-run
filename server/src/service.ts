@@ -9,6 +9,7 @@ import {
   type EventRow,
   type PointRow,
   type RequestRow,
+  type SessionRow,
   type Size,
   type StockRow,
   type Urgency,
@@ -33,6 +34,19 @@ import { haversineKm, round1 } from './domain/geo.js';
 import { StaticForecast, type ForecastProvider } from './domain/weather.js';
 import { urgencyScore, type ScoreParts } from './domain/urgency.js';
 import { AppError, ClaimConflictError } from './domain/util.js';
+import {
+  demoLogin as demoLoginUser,
+  sanitizeUser,
+  setupProfile,
+  signinUser,
+  signoutSession,
+  signupUser,
+  userForToken,
+  type PublicUser,
+  type SetupInput,
+  type SignupInput,
+} from './domain/auth.js';
+import { fetchRoadRoute } from './routing.js';
 
 export interface ChangeEvent {
   type: 'change';
@@ -88,7 +102,7 @@ export interface ConflictInfo {
 export type ClaimOutcome = { ok: true; claim: ClaimDTO; idempotent: boolean } | { ok: false; conflict: ConflictInfo };
 
 export interface BootstrapDTO {
-  me: UserRow;
+  me: PublicUser;
   now: number;
   leaseMs: number;
   points: (PointRow & { stock: StockRow[] })[];
@@ -96,6 +110,42 @@ export interface BootstrapDTO {
   claims: ClaimDTO[];
   activity: EventRow[];
   dashboard: Dashboard;
+  /** Organiser-only: every person on the board (demo personas + real accounts), without credentials. */
+  people?: PublicUser[];
+}
+
+export interface DonorStockItem {
+  sku: string;
+  category: Category;
+  size: Size;
+  label: string;
+  available: number;
+}
+
+export interface DonorPoint {
+  pointId: string;
+  name: string;
+  area: string;
+  address?: string;
+  lat: number;
+  lng: number;
+  openHours: string;
+  stock: DonorStockItem[];
+}
+
+export interface DonorNeed {
+  sku: string;
+  category: Category;
+  size: Size;
+  label: string;
+  remaining: number;
+  requests: number;
+}
+
+export interface DonorBoard {
+  points: DonorPoint[];
+  needs: DonorNeed[];
+  generatedAt: number;
 }
 
 export interface ServiceOptions {
@@ -132,23 +182,174 @@ export class BlanketService {
 
   async resetLocal(): Promise<void> {
     if (!this.localMode) throw new AppError(400, 'NOT_LOCAL', 'Reset is only available in local demo mode');
-    this.ctx.store = new LocalStore();
-    await seedDemo(this.ctx.store, this.ctx.now());
-    this.emit({ type: 'change', kind: 'reset', at: this.ctx.now() });
+    const now = this.ctx.now();
+    // Put the seeded demo board back to the start of the night, but keep real accounts
+    // signed in: their user rows, sessions, keeper points and point stock carry over.
+    const [oldUsers, oldSessions, oldPoints, oldStock] = await Promise.all([
+      this.ctx.store.all('Users') as Promise<UserRow[]>,
+      this.ctx.store.all('Sessions') as Promise<SessionRow[]>,
+      this.ctx.store.all('Points') as Promise<PointRow[]>,
+      this.ctx.store.all('Stock') as Promise<StockRow[]>,
+    ]);
+    const realUsers = oldUsers.filter((u) => u.demo !== true);
+    const realKeeperIds = new Set(realUsers.filter((u) => u.role === 'keeper').map((u) => u.userId));
+    const realKeeperPoints = oldPoints.filter((p) => realKeeperIds.has(p.keeperId));
+    const keeperPointIds = new Set(realKeeperPoints.map((p) => p.pointId));
+    const realKeeperStock = oldStock.filter((s) => keeperPointIds.has(s.pointId));
+    const liveSessions = oldSessions.filter((s) => s.expiresAt > now);
+    const fresh = new LocalStore();
+    await seedDemo(fresh, now);
+    const carry = [
+      ...realUsers.map((u) => ({ kind: 'put' as const, table: 'Users' as const, item: u })),
+      ...liveSessions.map((s) => ({ kind: 'put' as const, table: 'Sessions' as const, item: s })),
+      ...realKeeperPoints.map((p) => ({ kind: 'put' as const, table: 'Points' as const, item: p })),
+      ...realKeeperStock.map((s) => ({ kind: 'put' as const, table: 'Stock' as const, item: s })),
+    ];
+    if (carry.length) await fresh.transact(carry);
+    this.ctx.store = fresh;
+    this.emit({ type: 'change', kind: 'reset', at: now });
   }
 
   private changed(kind: string): void {
     this.emit({ type: 'change', kind, at: this.ctx.now() });
   }
 
-  async personas(): Promise<UserRow[]> {
+  /** Public demo personas for the one-tap demo accounts. Never includes real accounts or credentials. */
+  async personas(): Promise<PublicUser[]> {
     const users = (await this.ctx.store.all('Users')) as UserRow[];
     const order: Record<string, number> = { volunteer: 0, shelter: 1, keeper: 2, organiser: 3 };
-    return users.sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9) || a.name.localeCompare(b.name));
+    return users
+      .filter((u) => u.demo === true)
+      .sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9) || a.name.localeCompare(b.name))
+      .map((u) => sanitizeUser(u));
+  }
+
+  /** Every person on the board, for the organiser view. Credentials are stripped. */
+  async allPeople(): Promise<PublicUser[]> {
+    const users = (await this.ctx.store.all('Users')) as UserRow[];
+    const order: Record<string, number> = { volunteer: 0, shelter: 1, keeper: 2, organiser: 3 };
+    return users
+      .sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9) || a.name.localeCompare(b.name))
+      .map((u) => sanitizeUser(u));
   }
 
   async getUser(userId: string): Promise<UserRow | undefined> {
     return (await this.ctx.store.get('Users', { userId })) as UserRow | undefined;
+  }
+
+  // ---------- real accounts + sessions ----------
+
+  async signup(input: SignupInput): Promise<{ token: string; user: PublicUser }> {
+    const { token, user } = await signupUser(this.ctx, input);
+    this.changed('signup');
+    return { token, user: sanitizeUser(user) };
+  }
+
+  async signin(input: { email: unknown; password: unknown }): Promise<{ token: string; user: PublicUser }> {
+    const { token, user } = await signinUser(this.ctx, input);
+    return { token, user: sanitizeUser(user) };
+  }
+
+  async demoLogin(userId: unknown): Promise<{ token: string; user: PublicUser }> {
+    const { token, user } = await demoLoginUser(this.ctx, userId);
+    return { token, user: sanitizeUser(user) };
+  }
+
+  async logout(token: string | undefined): Promise<void> {
+    await signoutSession(this.ctx, token);
+  }
+
+  /** Resolve a bearer token to the acting user (raw row for domain checks; never sent to clients). */
+  async actorForToken(token: string | undefined): Promise<UserRow | undefined> {
+    return userForToken(this.ctx, token);
+  }
+
+  async meForToken(token: string | undefined): Promise<PublicUser | undefined> {
+    const user = await userForToken(this.ctx, token);
+    return user ? sanitizeUser(user) : undefined;
+  }
+
+  async setup(actor: UserRow, input: SetupInput): Promise<{ user: PublicUser; point?: PointRow }> {
+    const res = await setupProfile(this.ctx, actor, input);
+    this.changed('setup');
+    return { user: sanitizeUser(res.user), ...(res.point ? { point: res.point } : {}) };
+  }
+
+  // ---------- public donor view (no account needed) ----------
+
+  async donorBoard(): Promise<DonorBoard> {
+    const now = this.ctx.now();
+    const [points, stocks, requests] = await Promise.all([
+      this.ctx.store.all('Points') as Promise<PointRow[]>,
+      this.ctx.store.all('Stock') as Promise<StockRow[]>,
+      this.ctx.store.all('Requests') as Promise<RequestRow[]>,
+    ]);
+    const publicPoints: DonorPoint[] = points
+      .slice()
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((p) => ({
+        pointId: p.pointId,
+        name: p.name,
+        area: p.area,
+        ...(p.address ? { address: p.address } : {}),
+        lat: p.lat,
+        lng: p.lng,
+        openHours: p.openHours,
+        stock: stocks
+          .filter((s) => s.pointId === p.pointId && s.available > 0)
+          .sort((a, b) => a.category.localeCompare(b.category) || a.size.localeCompare(b.size))
+          .map((s) => ({
+            sku: s.sku,
+            category: s.category,
+            size: s.size,
+            label: labelOf(s.category, s.size),
+            available: s.available,
+          })),
+      }));
+
+    const needMap = new Map<string, DonorNeed>();
+    for (const r of requests) {
+      if (r.status !== 'OPEN' || r.remaining <= 0) continue;
+      const sku = skuOf(r.category, r.size);
+      const prev = needMap.get(sku);
+      if (prev) {
+        prev.remaining += r.remaining;
+        prev.requests += 1;
+      } else {
+        needMap.set(sku, {
+          sku,
+          category: r.category,
+          size: r.size,
+          label: labelOf(r.category, r.size),
+          remaining: r.remaining,
+          requests: 1,
+        });
+      }
+    }
+    const needs = [...needMap.values()].sort((a, b) => b.remaining - a.remaining || a.label.localeCompare(b.label));
+    return { points: publicPoints, needs, generatedAt: now };
+  }
+
+  /** Road route from the donor's position to a known collection point (never an open proxy). */
+  async donorRoute(
+    from: { lat: number; lng: number },
+    pointId: string,
+  ): Promise<{ route: Awaited<ReturnType<typeof fetchRoadRoute>>; point: Pick<DonorPoint, 'pointId' | 'name' | 'area' | 'address' | 'lat' | 'lng' | 'openHours'> }> {
+    const point = (await this.ctx.store.get('Points', { pointId })) as PointRow | undefined;
+    if (!point) throw new AppError(404, 'NOT_FOUND', 'That collection point could not be found');
+    const route = await fetchRoadRoute(from, { lat: point.lat, lng: point.lng });
+    return {
+      route,
+      point: {
+        pointId: point.pointId,
+        name: point.name,
+        area: point.area,
+        ...(point.address ? { address: point.address } : {}),
+        lat: point.lat,
+        lng: point.lng,
+        openHours: point.openHours,
+      },
+    };
   }
 
   // ---------- read models ----------
@@ -276,7 +477,10 @@ export class BlanketService {
       .sort((a, b) => b.time - a.time)
       .slice(0, 25);
 
-    return { me: actor, now, leaseMs: this.ctx.leaseMs, points: pointsWithStock, requests, claims, activity, dashboard };
+    const actorRole = actor.role;
+    const dto: BootstrapDTO = { me: sanitizeUser(actor), now, leaseMs: this.ctx.leaseMs, points: pointsWithStock, requests, claims, activity, dashboard };
+    if (actorRole === 'organiser') dto.people = await this.allPeople();
+    return dto;
   }
 
   async dashboard(): Promise<Dashboard> {

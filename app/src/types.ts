@@ -14,6 +14,74 @@ export interface User {
   shelterName?: string;
   lat?: number;
   lng?: number;
+  area?: string;
+  address?: string;
+  demo?: boolean;
+  createdAt?: number;
+}
+
+export interface AuthResult {
+  token: string;
+  user: User;
+}
+
+export interface SignupInput {
+  email: string;
+  password: string;
+  name: string;
+  role: Role;
+  phone?: string;
+  languagePref?: string;
+}
+
+export interface SetupInput {
+  pointName?: string;
+  shelterName?: string;
+  area: string;
+  address?: string;
+  lat: number;
+  lng: number;
+  openHours?: string;
+  phone?: string;
+}
+
+export interface DonorStockItem {
+  sku: string;
+  category: Category;
+  size: Size;
+  label: string;
+  available: number;
+}
+
+export interface DonorPoint {
+  pointId: string;
+  name: string;
+  area: string;
+  address?: string;
+  lat: number;
+  lng: number;
+  openHours: string;
+  stock: DonorStockItem[];
+}
+
+export interface DonorNeed {
+  sku: string;
+  category: Category;
+  size: Size;
+  label: string;
+  remaining: number;
+  requests: number;
+}
+
+export interface DonorBoard {
+  points: DonorPoint[];
+  needs: DonorNeed[];
+  generatedAt: number;
+}
+
+export interface DonorRouteResult {
+  route: RoadRoute;
+  point: Pick<DonorPoint, 'pointId' | 'name' | 'area' | 'address' | 'lat' | 'lng' | 'openHours'>;
 }
 
 export interface StockRow {
@@ -31,6 +99,7 @@ export interface Point {
   pointId: string;
   name: string;
   area: string;
+  address?: string;
   lat: number;
   lng: number;
   keeperId: string;
@@ -165,6 +234,8 @@ export interface Bootstrap {
   claims: ClaimDTO[];
   activity: EventRow[];
   dashboard: Dashboard;
+  /** Organiser-only: every person on the board (demo personas + real accounts), credentials stripped. */
+  people?: User[];
 }
 
 export interface Alternative {

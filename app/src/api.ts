@@ -1,4 +1,21 @@
-import type { Bootstrap, ClaimDTO, ConflictInfo, EditResult, RequestDTO, RoadRoute, Role, StockRow, User, Category, Size, Dashboard } from './types';
+import type {
+  AuthResult,
+  Bootstrap,
+  Category,
+  ClaimDTO,
+  ConflictInfo,
+  Dashboard,
+  DonorBoard,
+  DonorRouteResult,
+  EditResult,
+  RequestDTO,
+  RoadRoute,
+  SetupInput,
+  SignupInput,
+  Size,
+  StockRow,
+  User,
+} from './types';
 
 const API_BASE = (import.meta.env.VITE_API_URL as string | undefined) ?? '';
 
@@ -21,14 +38,34 @@ export class ClaimConflictError extends Error {
   }
 }
 
-async function api<T>(method: string, path: string, userId: string | null, body?: any): Promise<T> {
+/* The session token is the one credential this tab holds. The server stores only its hash;
+ * the raw token lives in localStorage so a refresh keeps you signed in, and goes in the
+ * Authorization header on every API call. EventSource cannot set headers, so eventsUrl()
+ * passes it as a query parameter on the one SSE route. */
+let authToken: string | null = null;
+let onUnauthorized: (() => void) | null = null;
+
+export function setAuthToken(token: string | null): void {
+  authToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return authToken;
+}
+
+export function setUnauthorizedHandler(fn: (() => void) | null): void {
+  onUnauthorized = fn;
+}
+
+async function api<T>(method: string, path: string, body?: any): Promise<T> {
+  const sentToken = authToken;
   let res: Response;
   try {
     res = await fetch(`${API_BASE}${path}`, {
       method,
       headers: {
         ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
-        ...(userId ? { 'x-user-id': userId } : {}),
+        ...(sentToken ? { authorization: `Bearer ${sentToken}` } : {}),
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
@@ -40,6 +77,11 @@ async function api<T>(method: string, path: string, userId: string | null, body?
     data = await res.json();
   } catch {
     /* ignore */
+  }
+  if (res.status === 401 && sentToken && sentToken === authToken) {
+    // The stored session expired or was revoked on another device — drop it.
+    authToken = null;
+    onUnauthorized?.();
   }
   if (res.status === 409 && data?.code === 'CLAIM_CONFLICT') {
     throw new ClaimConflictError(data as ConflictInfo);
@@ -56,59 +98,73 @@ async function api<T>(method: string, path: string, userId: string | null, body?
 }
 
 export const client = {
-  personas: () => api<{ personas: User[] }>('GET', '/api/personas', null),
-  health: () => api<{ mode: string; time: number }>('GET', '/api/health', null),
-  bootstrap: (userId: string) => api<Bootstrap>('GET', '/api/bootstrap', userId),
-  claim: (
-    userId: string,
-    input: { pointId: string; sku: string; shelterId: string; requestId: string; qty: number; clientToken: string },
-  ) => api<{ claim: ClaimDTO; idempotent: boolean }>('POST', '/api/claims', userId, input),
-  collect: (userId: string, claimId: string) =>
-    api<{ claim: ClaimDTO }>('POST', `/api/claims/${encodeURIComponent(claimId)}/collect`, userId, {}),
-  deliver: (userId: string, claimId: string) =>
-    api<{ claim: ClaimDTO }>('POST', `/api/claims/${encodeURIComponent(claimId)}/deliver`, userId, {}),
-  confirm: (userId: string, claimId: string) =>
-    api<{ claim: ClaimDTO }>('POST', `/api/claims/${encodeURIComponent(claimId)}/confirm`, userId, {}),
-  returnToPoint: (userId: string, claimId: string) =>
-    api<{ claim: ClaimDTO }>('POST', `/api/claims/${encodeURIComponent(claimId)}/return`, userId, {}),
-  reroute: (userId: string, claimId: string, shelterId: string, requestId: string) =>
-    api<{ claim: ClaimDTO }>('POST', `/api/claims/${encodeURIComponent(claimId)}/reroute`, userId, {
-      shelterId,
-      requestId,
-    }),
-  addStock: (userId: string, input: { pointId: string; category: Category; size: Size; qty: number }) =>
-    api<{ stock: StockRow }>('POST', '/api/stock', userId, input),
-  createRequest: (
-    userId: string,
-    input: { category: Category; size: Size; qtyNeeded: number; urgency: 'urgent' | 'normal'; neededBy: number; note?: string },
-  ) => api<{ request: RequestDTO }>('POST', '/api/requests', userId, input),
+  personas: () => api<{ personas: User[] }>('GET', '/api/personas'),
+  health: () => api<{ mode: string; time: number }>('GET', '/api/health'),
+
+  // Real accounts + sessions
+  auth: {
+    signup: (input: SignupInput) => api<AuthResult>('POST', '/api/auth/signup', input),
+    signin: (input: { email: string; password: string }) => api<AuthResult>('POST', '/api/auth/signin', input),
+    demo: (userId: string) => api<AuthResult>('POST', '/api/auth/demo', { userId }),
+    logout: () => api<Record<string, never>>('POST', '/api/auth/logout', {}),
+    me: () => api<{ user: User }>('GET', '/api/auth/me'),
+  },
+
+  bootstrap: () => api<Bootstrap>('GET', '/api/bootstrap'),
+  setup: (input: SetupInput) => api<{ user: User; point?: { pointId: string; name: string; area: string; lat: number; lng: number; openHours: string } }>(
+    'POST',
+    '/api/setup',
+    input,
+  ),
+
+  claim: (input: { pointId: string; sku: string; shelterId: string; requestId: string; qty: number; clientToken: string }) =>
+    api<{ claim: ClaimDTO; idempotent: boolean }>('POST', '/api/claims', input),
+  collect: (claimId: string) => api<{ claim: ClaimDTO }>('POST', `/api/claims/${encodeURIComponent(claimId)}/collect`, {}),
+  deliver: (claimId: string) => api<{ claim: ClaimDTO }>('POST', `/api/claims/${encodeURIComponent(claimId)}/deliver`, {}),
+  confirm: (claimId: string) => api<{ claim: ClaimDTO }>('POST', `/api/claims/${encodeURIComponent(claimId)}/confirm`, {}),
+  returnToPoint: (claimId: string) =>
+    api<{ claim: ClaimDTO }>('POST', `/api/claims/${encodeURIComponent(claimId)}/return`, {}),
+  reroute: (claimId: string, shelterId: string, requestId: string) =>
+    api<{ claim: ClaimDTO }>('POST', `/api/claims/${encodeURIComponent(claimId)}/reroute`, { shelterId, requestId }),
+
+  addStock: (input: { pointId: string; category: Category; size: Size; qty: number }) =>
+    api<{ stock: StockRow }>('POST', '/api/stock', input),
+  createRequest: (input: {
+    category: Category;
+    size: Size;
+    qtyNeeded: number;
+    urgency: 'urgent' | 'normal';
+    neededBy: number;
+    note?: string;
+  }) => api<{ request: RequestDTO }>('POST', '/api/requests', input),
   editRequest: (
-    userId: string,
     requestId: string,
     input: { shelterId: string; qtyNeeded?: number; urgency?: 'urgent' | 'normal'; neededBy?: number; note?: string },
-  ) => api<EditResult>('PATCH', `/api/requests/${encodeURIComponent(requestId)}`, userId, input),
-  cancelRequest: (userId: string, requestId: string, shelterId: string) =>
-    api<EditResult>('POST', `/api/requests/${encodeURIComponent(requestId)}/cancel`, userId, { shelterId }),
-  sweep: (userId: string) => api<{ released: string[] }>('POST', '/api/admin/sweep', userId, {}),
-  reset: (userId: string) => api<{ ok: true }>('POST', '/api/admin/reset', userId, {}),
-  dashboard: (userId: string) => api<{ dashboard: Dashboard }>('GET', '/api/dashboard', userId),
-  route: (
-    userId: string,
-    from: { lat: number; lng: number },
-    to: { lat: number; lng: number },
-  ) =>
-    api<{ route: RoadRoute }>(
-      'GET',
-      `/api/route?fromLat=${from.lat}&fromLng=${from.lng}&toLat=${to.lat}&toLng=${to.lng}`,
-      userId,
-    ),
-  shareLocation: (userId: string, claimId: string, input: { lat: number; lng: number; accuracyM: number }) =>
-    api<{ claim: ClaimDTO }>('POST', `/api/claims/${encodeURIComponent(claimId)}/location`, userId, {
-      sharing: true,
-      ...input,
-    }),
-  stopLocation: (userId: string, claimId: string) =>
-    api<{ claim: ClaimDTO }>('POST', `/api/claims/${encodeURIComponent(claimId)}/location`, userId, { sharing: false }),
+  ) => api<EditResult>('PATCH', `/api/requests/${encodeURIComponent(requestId)}`, input),
+  cancelRequest: (requestId: string, shelterId: string) =>
+    api<EditResult>('POST', `/api/requests/${encodeURIComponent(requestId)}/cancel`, { shelterId }),
+
+  sweep: () => api<{ released: string[] }>('POST', '/api/admin/sweep', {}),
+  reset: () => api<{ ok: true }>('POST', '/api/admin/reset', {}),
+  dashboard: () => api<{ dashboard: Dashboard }>('GET', '/api/dashboard'),
+
+  route: (from: { lat: number; lng: number }, to: { lat: number; lng: number }) =>
+    api<{ route: RoadRoute }>('GET', `/api/route?fromLat=${from.lat}&fromLng=${from.lng}&toLat=${to.lat}&toLng=${to.lng}`),
+
+  shareLocation: (claimId: string, input: { lat: number; lng: number; accuracyM: number }) =>
+    api<{ claim: ClaimDTO }>('POST', `/api/claims/${encodeURIComponent(claimId)}/location`, { sharing: true, ...input }),
+  stopLocation: (claimId: string) =>
+    api<{ claim: ClaimDTO }>('POST', `/api/claims/${encodeURIComponent(claimId)}/location`, { sharing: false }),
+
+  // Public donor map (no account): collection points, aggregated needs, road route to a known point.
+  donor: {
+    points: () => api<DonorBoard>('GET', '/api/donor/points'),
+    route: (from: { lat: number; lng: number }, pointId: string) =>
+      api<DonorRouteResult>(
+        'GET',
+        `/api/donor/route?fromLat=${from.lat}&fromLng=${from.lng}&toPointId=${encodeURIComponent(pointId)}`,
+      ),
+  },
 };
 
 export function newClientToken(): string {
@@ -116,6 +172,6 @@ export function newClientToken(): string {
   return `tok-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-export function eventsUrl(userId: string): string {
-  return `${API_BASE}/api/events?userId=${encodeURIComponent(userId)}`;
+export function eventsUrl(token: string): string {
+  return `${API_BASE}/api/events?token=${encodeURIComponent(token)}`;
 }
