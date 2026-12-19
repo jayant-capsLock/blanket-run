@@ -1,13 +1,13 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { client } from '../api';
 import type { AuthResult, Role, User } from '../types';
 import { Avatar, GlideTabs, Icon, LiquidButton, Magnetic, ProgressButton, Skeleton } from './ui';
 
 const ROLE_ORDER: Role[] = ['volunteer', 'shelter', 'keeper', 'organiser'];
-const ROLE_SHORT: Record<Role, string> = {
+const ROLE_TAB: Record<Role, string> = {
   volunteer: 'Volunteer',
   shelter: 'Shelter',
-  keeper: 'Point keeper',
+  keeper: 'Keeper',
   organiser: 'Organiser',
 };
 const ROLE_TITLES: Record<Role, string> = {
@@ -22,21 +22,19 @@ const ROLE_BLURB: Record<Role, string> = {
   keeper: 'Set up your collection point and log donated stock.',
   organiser: 'See the whole night: deliveries, unmet need and everyone on the board.',
 };
-const ROLE_ACTION: Record<Role, string> = {
-  volunteer: 'Volunteer · can claim pickups',
-  shelter: 'Shelter coordinator',
-  keeper: 'Collection-point keeper',
-  organiser: 'Read-only overview of the whole night',
-};
-
-function personaLine(p: User): string {
-  if (p.role === 'shelter') return p.shelterName ? `${p.shelterName} · ${p.area ?? 'coordinator'}` : 'Shelter coordinator';
-  if (p.role === 'keeper') return p.area ? `Collection-point keeper · ${p.area}` : 'Collection-point keeper';
-  if (p.role === 'organiser') return ROLE_ACTION.organiser;
-  return ROLE_ACTION.volunteer;
+function personaCardLine(p: User): string {
+  if (p.role === 'shelter') return p.shelterName ?? p.area ?? 'Shelter coordinator';
+  if (p.role === 'keeper') return p.area ?? 'Collection point';
+  if (p.role === 'organiser') return 'Read-only overview';
+  return 'Can claim pickups';
 }
 
 type Mode = 'signin' | 'signup';
+type Panel = 'account' | 'demo';
+const PANEL_TABS: { id: Panel; label: string }[] = [
+  { id: 'account', label: 'Account' },
+  { id: 'demo', label: 'Demo accounts' },
+];
 
 export function AuthScreen({
   personas,
@@ -56,14 +54,93 @@ export function AuthScreen({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
-  const [phone, setPhone] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [demoBusy, setDemoBusy] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
 
+  const [panel, setPanel] = useState<Panel>('account');
+  const [drag, setDrag] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const accountPaneRef = useRef<HTMLElement>(null);
+  const demoPaneRef = useRef<HTMLElement>(null);
+  const dragRef = useRef<{ id: number; x: number; y: number; axis: 'x' | 'y' | null } | null>(null);
+  const lastDragAt = useRef(0);
+
+  useEffect(() => {
+    document.body.classList.add('auth-lock');
+    return () => document.body.classList.remove('auth-lock');
+  }, []);
+
+  useEffect(() => {
+    const account = accountPaneRef.current as (HTMLElement & { inert?: boolean }) | null;
+    const demo = demoPaneRef.current as (HTMLElement & { inert?: boolean }) | null;
+    if (account) account.inert = panel !== 'account';
+    if (demo) demo.inert = panel !== 'demo';
+  }, [panel]);
+
   function switchMode(next: Mode) {
     setAuthMode(next);
     setError(null);
+  }
+
+  function goPanel(next: Panel) {
+    if (next === panel) return;
+    setError(null);
+    setDrag(0);
+    setDragging(false);
+    setPanel(next);
+  }
+
+  function onPointerDown(e: ReactPointerEvent<HTMLDivElement>) {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('input, textarea, select')) {
+      dragRef.current = null;
+      return;
+    }
+    dragRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY, axis: null };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Pointer capture is best-effort (synthetic pointers / older browsers).
+    }
+  }
+
+  function onPointerMove(e: ReactPointerEvent<HTMLDivElement>) {
+    const d = dragRef.current;
+    if (!d || d.id !== e.pointerId) return;
+    const dx = e.clientX - d.x;
+    const dy = e.clientY - d.y;
+    if (!d.axis) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      d.axis = Math.abs(dx) > Math.abs(dy) * 1.15 ? 'x' : 'y';
+      if (d.axis === 'x') setDragging(true);
+    }
+    if (d.axis !== 'x') return;
+    const width = viewportRef.current?.clientWidth ?? 360;
+    const atEdge = (panel === 'account' && dx > 0) || (panel === 'demo' && dx < 0);
+    const offset = atEdge ? dx * 0.25 : dx;
+    setDrag(Math.max(-width, Math.min(width, offset)));
+  }
+
+  function onPointerEnd(e: ReactPointerEvent<HTMLDivElement>) {
+    const d = dragRef.current;
+    if (!d || d.id !== e.pointerId) return;
+    dragRef.current = null;
+    setDragging(false);
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    if (d.axis === 'x') {
+      lastDragAt.current = Date.now();
+      const dx = e.clientX - d.x;
+      const width = viewportRef.current?.clientWidth ?? 360;
+      const threshold = Math.min(64, width * 0.16);
+      setDrag(0);
+      if (dx <= -threshold && panel === 'account') goPanel('demo');
+      else if (dx >= threshold && panel === 'demo') goPanel('account');
+    } else {
+      setDrag(0);
+    }
   }
 
   async function submitSignin(): Promise<boolean> {
@@ -102,7 +179,6 @@ export function AuthScreen({
         password,
         name: name.trim(),
         role,
-        ...(phone.trim() ? { phone: phone.trim() } : {}),
       });
       onAuthed(res);
       return true;
@@ -128,22 +204,65 @@ export function AuthScreen({
 
   return (
     <div className="login auth-screen">
-      <div className="login-brand">
-        <span className="logo big">
-          <Icon name="blanket" size={22} />
-        </span>
-        Blanket Run
-        <span className="mode-pill" title="Where this board is stored">
-          {mode === 'dynamo' ? 'AWS · DynamoDB' : 'Local dev'}
-        </span>
+      <div className="auth-top">
+        <div className="login-brand">
+          <span className="logo big">
+            <Icon name="blanket" size={22} />
+          </span>
+          Blanket Run
+          <span className="mode-pill" title="Where this board is stored">
+            {mode === 'dynamo' ? 'AWS · DynamoDB' : 'Local dev'}
+          </span>
+        </div>
+        <GlideTabs<Panel>
+          tabs={PANEL_TABS}
+          value={panel}
+          onChange={goPanel}
+          ariaLabel="Account or demo accounts"
+          className="glide-panels"
+          pillInset={3}
+        />
       </div>
-      <h1>Warmth shouldn’t wait on a group chat.</h1>
-      <p className="lead">
-        Donated blankets pile up across the city while shelters ask for specific things. Blanket Run gives volunteers, shelters,
-        collection points and organisers one live picture — and makes sure two volunteers can never claim the same pickup.
-      </p>
 
-      <section className="auth-card" aria-label="Account">
+      <div
+        ref={viewportRef}
+        className="auth-viewport"
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerEnd}
+        onPointerCancel={(e) => {
+          if (dragRef.current?.id === e.pointerId) {
+            dragRef.current = null;
+            setDragging(false);
+            setDrag(0);
+            if (e.currentTarget.hasPointerCapture?.(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        }}
+        onClickCapture={(e) => {
+          if (Date.now() - lastDragAt.current < 300) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+      >
+        <div
+          className={`auth-track${dragging ? ' dragging' : ''}`}
+          style={{ transform: `translate3d(${panel === 'demo' ? -100 : 0}%, 0, 0) translate3d(${drag}px, 0, 0)` }}
+        >
+          <section
+            ref={accountPaneRef}
+            className={`auth-pane auth-pane-account${authMode === 'signup' ? ' auth-pane-signup' : ''}`}
+            aria-label="Account"
+            aria-hidden={panel !== 'account'}
+          >
+            <div className="auth-intro">
+              <h1>{authMode === 'signin' ? 'Warmth shouldn’t wait.' : 'Create your account.'}</h1>
+              {authMode === 'signin' ? (
+                <p className="auth-sub">One live board for donors, volunteers, shelters and collection points across Delhi.</p>
+              ) : null}
+            </div>
+
+            <section className="auth-card" aria-label="Account">
         <GlideTabs
           tabs={[
             { id: 'signin', label: 'Sign in' },
@@ -210,7 +329,7 @@ export function AuthScreen({
               <button type="button" className="link-btn" onClick={() => switchMode('signup')}>
                 Create a real account
               </button>{' '}
-              as a volunteer, shelter, keeper or organiser.
+              for your role.
             </p>
           </form>
         ) : (
@@ -226,7 +345,7 @@ export function AuthScreen({
             <div>
               <div className="lbl">I’m joining as</div>
               <GlideTabs
-                tabs={ROLE_ORDER.map((r) => ({ id: r, label: ROLE_SHORT[r] }))}
+                tabs={ROLE_ORDER.map((r) => ({ id: r, label: ROLE_TAB[r] }))}
                 value={role}
                 onChange={setRole}
                 ariaLabel="Role"
@@ -277,30 +396,12 @@ export function AuthScreen({
                 required
               />
             </label>
-            <label className="field">
-              <span className="lbl">
-                Phone <span className="opt-tag">optional</span>
-              </span>
-              <input
-                className="inp"
-                type="tel"
-                name="phone"
-                autoComplete="tel"
-                inputMode="tel"
-                placeholder="+91 …"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-              />
-            </label>
             <Magnetic block>
               <ProgressButton onClick={submitSignup} loadingLabel="Creating account…" successLabel="Account created">
                 {role === 'volunteer' || role === 'organiser' ? 'Create account' : role === 'shelter' ? 'Create account & set up shelter' : 'Create account & set up point'}
               </ProgressButton>
             </Magnetic>
-            <p className="form-note">
-              Passwords are salted and hashed with scrypt on the server; sessions are opaque tokens stored hashed. We never show your
-              credentials back to anyone.
-            </p>
+            <p className="form-note">Hashed with scrypt — never shown to anyone.</p>
           </form>
         )}
 
@@ -314,70 +415,84 @@ export function AuthScreen({
           </LiquidButton>
         </Magnetic>
         <p className="form-note center">No sign-up: see collection points on a street map and how to reach them.</p>
-      </section>
+            </section>
 
-      <section className="demo-section" aria-label="Demo accounts">
-        <div className="demo-head">
-          <h2>Demo accounts — one tap</h2>
-          <p>
-            Simulated Delhi personas for trying each role. Tapping one still creates a real session on the server — they are clearly
-            labelled demo accounts, not real people.
-          </p>
-        </div>
-        {personasLoading ? (
-          <div className="demo-skel" role="status" aria-label="Loading demo personas">
-            {[0, 1, 2, 3].map((i) => (
-              <div key={i} className="demo-skel-row">
-                <Skeleton width={38} height={38} radius={999} />
-                <div className="grow">
-                  <Skeleton width="42%" height={14} />
-                  <div className="mt-6">
-                    <Skeleton width="64%" height={12} />
-                  </div>
-                </div>
+            {authMode === 'signin' ? (
+              <p className="auth-swipe">
+                Just looking?{' '}
+                <button type="button" className="link-btn" onClick={() => goPanel('demo')}>
+                  Slide to demo accounts
+                </button>
+              </p>
+            ) : null}
+          </section>
+
+          <section
+            ref={demoPaneRef}
+            className="auth-pane auth-pane-demo"
+            aria-label="Demo accounts"
+            aria-hidden={panel !== 'demo'}
+          >
+            <div className="demo-head">
+              <h2>Demo accounts — one tap</h2>
+              <p>Simulated Delhi personas for each role. Tapping one still creates a real session on the server.</p>
+            </div>
+            {error ? (
+              <div className="form-err" role="alert">
+                <Icon name="alert" size={16} />
+                <span>{error}</span>
               </div>
-            ))}
-          </div>
-        ) : (
-          <div className="handoff-in">
-            {ROLE_ORDER.map((r) => {
-              const people = personas.filter((p) => p.role === r);
-              if (people.length === 0) return null;
-              return (
-                <div className="persona-group" key={r}>
-                  <h2>{ROLE_TITLES[r]}</h2>
-                  <div>
-                    {people.map((p) => (
-                      <button
-                        key={p.userId}
-                        type="button"
-                        className="persona-btn"
-                        disabled={demoBusy !== null}
-                        onClick={() => void demoLogin(p.userId)}
-                      >
-                        <Avatar name={p.name} size="lg" />
-                        <span className="pt">
-                          <strong>
-                            {p.name} <span className="demo-tag">Demo</span>
-                          </strong>
-                          <span>{personaLine(p)}</span>
-                        </span>
-                        {demoBusy === p.userId ? <span className="pb-spin dark" aria-hidden="true" /> : <Icon name="chevron" size={18} />}
-                      </button>
-                    ))}
+            ) : null}
+            {personasLoading ? (
+              <div className="demo-skel" role="status" aria-label="Loading demo personas">
+                {[0, 1, 2, 3].map((i) => (
+                  <div key={i} className="demo-skel-row">
+                    <Skeleton width={34} height={34} radius={999} />
+                    <div className="grow">
+                      <Skeleton width="42%" height={13} />
+                      <div className="mt-6">
+                        <Skeleton width="64%" height={11} />
+                      </div>
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      <p className="login-foot">
-        Real accounts persist{' '}
-        {mode === 'dynamo' ? 'in Amazon DynamoDB on AWS' : 'in the local DTO-compatible store (the same rules run on DynamoDB)'}. Tip:
-        open two browser windows as two volunteers to watch the claim race live.
-      </p>
+                ))}
+              </div>
+            ) : (
+              <div className="demo-grid handoff-in">
+                {ROLE_ORDER.map((r) => {
+                  const people = personas.filter((p) => p.role === r);
+                  if (people.length === 0) return null;
+                  return (
+                    <div className="persona-group" key={r}>
+                      <h2>
+                        {ROLE_TITLES[r]} <span className="demo-tag">Demo</span>
+                      </h2>
+                      <div className="persona-grid">
+                        {people.map((p) => (
+                          <button
+                            key={p.userId}
+                            type="button"
+                            className="persona-btn"
+                            disabled={demoBusy !== null}
+                            onClick={() => void demoLogin(p.userId)}
+                          >
+                            <Avatar name={p.name} />
+                            <span className="pt">
+                              <strong>{p.name}</strong>
+                              <span>{personaCardLine(p)}</span>
+                            </span>
+                            {demoBusy === p.userId ? <span className="pb-spin dark" aria-hidden="true" /> : null}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
     </div>
   );
 }

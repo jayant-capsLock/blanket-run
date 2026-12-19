@@ -44,7 +44,7 @@ Small, purposeful interactions make the 430 px board feel physical without getti
 - **Squash toggle** — stock filter pills on the donor map press in slightly and spring back as the selection changes.
 - **Hold to confirm** — cancelling a shelter request or resetting demo data requires holding a button for 850 ms (Space/Enter works too); a fill sweeps across and releasing early cancels.
 - **Magnetic button** — primary CTAs (auth submit, setup save, donor locate, claim/deliver) lean a few pixels toward the pointer, then settle back.
-- **Tap pill glide** — one pill slides between auth tabs, role pickers and bottom tabs instead of jump-cutting.
+- **Tap pill glide** — one pill slides between auth tabs, role pickers and bottom tabs instead of jump-cutting. On the account screen the same slide moves the whole card area horizontally between **Account** and **Demo accounts** (finger-following drag with axis lock, edge resistance and snap threshold; reduced-motion turns it into an instant cut).
 - **Skeleton handoff** — boards and persona lists shimmer while loading, then cross-fade into real content.
 - **Button to progress** — auth, setup, post-request, save-stock and add-stock submits turn into a progress bar and a brief success state.
 - **Origin-aware menu** — the account sheet scales from the exact role pill you tapped.
@@ -183,7 +183,7 @@ npm run install:all      # server + app + root (concurrently)
 npm run dev              # API http://localhost:8787 · web http://localhost:5173
 ```
 
-Open http://localhost:5173 and you land on the account screen: **sign in** or **create a real account** (choose Volunteer, Shelter, Point keeper or Organiser — keepers and shelters set up their place on the map next), tap a clearly-labelled **demo account** (e.g. **Aarav Sharma**, volunteer) for one-tap access to tonight's ranked pickups, or choose **Donate without an account** to open the public donor map.
+The account screen is a single phone viewport with no page scroll. **Account** and **Demo accounts** sit side by side and slide horizontally — swipe the card area or tap the pill at the top. The Account pane holds **Sign in** / **Create account** (choose Volunteer, Shelter, Point keeper or Organiser — keepers and shelters set up their place on the map next); the Demo pane holds the ten clearly-labelled one-tap **demo accounts** (e.g. **Aarav Sharma**, volunteer) that still get a real server session. **Donate without an account** opens the public donor map with no sign-up.
 
 - The API seeds itself on first start with **10 demo personas** (3 volunteers, 3 shelter coordinators, 3 collection-point keepers, 1 organiser), 3 Delhi collection points, stock, and 5 shelter requests. Local data is in memory: restart the API, or open the role pill → account sheet → **Reset demo data** (hold; local mode only) to put the demo night back to its start. Real accounts signed up locally keep their sessions, keeper points and stock across a reset.
 - Try the conflict yourself: open two **separate browser profiles** (for example a normal window and a private/incognito window, since a session token lives in that profile's `localStorage`) as two different volunteers, open the first **Most urgent** pickup (**10 adult blankets for Paharganj Night Shelter**) and the claim sheet in both, and hit **Claim** in both at nearly the same time. One gets the lease; the other's sheet flips to *the request moved while you were choosing* → **See next closest pickup** → *Just taken* with alternatives. Keep both tabs visible to watch the live updates.
