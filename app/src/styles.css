@@ -2518,16 +2518,6 @@ a.btn {
   width: 100%;
 }
 
-.magnetic > * {
-  transform: translate3d(var(--mx, 0px), var(--my, 0px), 0);
-  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.magnetic.magnet-on > * {
-  transition: transform 0.06s linear;
-  will-change: transform;
-}
-
 .magnetic.block > .btn,
 .magnetic.block > .progress-btn,
 .magnetic.block > .liquid-btn {
@@ -2721,12 +2711,12 @@ a.btn {
 .liquid-btn:not(:disabled):hover .liquid-wave,
 .liquid-btn:not(:disabled):focus-visible .liquid-wave,
 .liquid-btn:not(:disabled):active .liquid-wave {
-  top: 62%;
+  top: -110%;
   animation: liquid-sway 3.2s ease-in-out infinite;
 }
 
 .liquid-btn:not(:disabled):active .liquid-wave {
-  top: 54%;
+  top: -110%;
 }
 
 .liquid-btn.busy {
@@ -2735,7 +2725,7 @@ a.btn {
 }
 
 .liquid-btn.busy .liquid-wave {
-  top: 22%;
+  top: -110%;
   animation: liquid-sway 1.8s ease-in-out infinite;
 }
 
@@ -2839,12 +2829,6 @@ a.btn {
 
 .xsearch-input::-webkit-search-cancel-button {
   display: none;
-}
-
-/* ------------------------------ Velocity tilt --------------------------- */
-
-.tilt {
-  will-change: transform;
 }
 
 /* ------------------------------ Origin-aware sheet ---------------------- */
@@ -4050,13 +4034,5 @@ body.auth-lock {
   *::after {
     animation: none !important;
     transition: none !important;
-  }
-
-  .magnetic > * {
-    transform: none !important;
-  }
-
-  .tilt {
-    transform: none !important;
   }
 }

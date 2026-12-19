@@ -43,14 +43,12 @@ Small, purposeful interactions make the 430 px board feel physical without getti
 
 - **Squash toggle** — stock filter pills on the donor map press in slightly and spring back as the selection changes.
 - **Hold to confirm** — cancelling a shelter request or resetting demo data requires holding a button for 850 ms (Space/Enter works too); a fill sweeps across and releasing early cancels.
-- **Magnetic button** — primary CTAs (auth submit, setup save, donor locate, claim/deliver) lean a few pixels toward the pointer, then settle back.
 - **Tap pill glide** — one pill slides between auth tabs, role pickers and bottom tabs instead of jump-cutting. On the account screen the same slide moves the whole card area horizontally between **Account** and **Demo accounts** (finger-following drag with axis lock, edge resistance and snap threshold; reduced-motion turns it into an instant cut).
 - **Skeleton handoff** — boards and persona lists shimmer while loading, then cross-fade into real content.
 - **Button to progress** — auth, setup, post-request, save-stock and add-stock submits turn into a progress bar and a brief success state.
 - **Origin-aware menu** — the account sheet scales from the exact role pill you tapped.
 - **Search expand** — search icons expand into a real input inline (Esc collapses and clears), filtering pickups or collection points as you type.
-- **Velocity tilt** — large cards (donor points, the lead pickup) tilt slightly with fast pointer movement; mouse only, off on touch and reduced motion.
-- **Liquid button** — primary claim, deliver, confirm-receipt and donor-locate buttons carry a slow liquid sheen and busy fill while saving.
+- **Liquid button** — primary claim, deliver, confirm-receipt and donor-locate buttons fill completely on hover/focus and carry a busy fill while saving.
 
 Everyone gets the same live board: changes stream to open tabs in real time (SSE locally, Event-table-backed SSE on Lambda), with a 30-second poll as a safety net.
 

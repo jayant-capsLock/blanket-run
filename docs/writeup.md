@@ -32,10 +32,10 @@ Built from hand-written CSS and small React primitives in `app/src/components/ui
 
 - **Squash toggle** for the donor stock filter; **tap pill glide** for auth tabs, role pickers and the bottom tab bar.
 - **Hold to confirm** to cancel a shelter request or reset local demo data (Space/Enter works; releasing early cancels).
-- **Magnetic button** on primary CTAs; **liquid button** with a slow sheen and save fill on claim/collect/deliver/confirm-receipt/donor locate.
+- **Liquid button** for the full-height fill and busy state on claim/collect/deliver/confirm-receipt/donor CTAs.
 - **Button to progress** on sign-up, sign-in, setup save, post request, save stock and add stock.
 - **Skeleton handoff** while boards and persona lists load; **origin-aware menu** for the account sheet, which grows from the role pill you tapped.
-- **Search expand** inline for open pickups and collection points; **velocity tilt** on large donor and pickup cards (mouse only).
+
 
 ## How we built it
 

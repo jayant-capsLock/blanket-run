@@ -634,12 +634,10 @@ export function SquashToggle<T extends string>({
   );
 }
 
-/* ------------------------------ Magnetic wrapper --------------------------- */
+/* ------------------------------ Button wrapper --------------------------- */
 
 export function Magnetic({
   children,
-  strength = 0.26,
-  max = 9,
   block = false,
   className = '',
 }: {
@@ -649,40 +647,7 @@ export function Magnetic({
   block?: boolean;
   className?: string;
 }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const reduced = usePrefersReducedMotion();
-
-  const move = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (reduced || e.pointerType === 'touch') return;
-    const el = ref.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    const dx = e.clientX - (r.left + r.width / 2);
-    const dy = e.clientY - (r.top + r.height / 2);
-    el.style.setProperty('--mx', `${clampNum(-max, max, dx * strength).toFixed(1)}px`);
-    el.style.setProperty('--my', `${clampNum(-max, max, dy * strength * 0.75).toFixed(1)}px`);
-    el.classList.add('magnet-on');
-  };
-  const reset = () => {
-    const el = ref.current;
-    if (!el) return;
-    el.classList.remove('magnet-on');
-    el.style.setProperty('--mx', '0px');
-    el.style.setProperty('--my', '0px');
-  };
-
-  return (
-    <div
-      ref={ref}
-      className={`magnetic${block ? ' block' : ''}${className ? ` ${className}` : ''}`}
-      onPointerMove={move}
-      onPointerLeave={reset}
-      onPointerCancel={reset}
-      onBlur={reset}
-    >
-      {children}
-    </div>
-  );
+  return <div className={`magnetic${block ? ' block' : ''}${className ? ` ${className}` : ''}`}>{children}</div>;
 }
 
 /* ------------------------------ Progress button ---------------------------- */
@@ -975,98 +940,11 @@ export function ExpandableSearch({
   );
 }
 
-/* ------------------------------ Velocity tilt ------------------------------ */
+/* ------------------------------ Card ref ------------------------------- */
 
-/**
- * Attach the returned ref to a card: moving the pointer quickly across it tilts the card
- * briefly in the direction of travel, then springs back to flat when the pointer slows or
- * leaves. Pointer-only (never hijacks touch scrolling) and off under reduced motion.
- */
-export function useVelocityTilt<T extends HTMLElement = HTMLElement>(strength = 1): RefObject<T> {
-  const ref = useRef<T>(null);
-  const reduced = usePrefersReducedMotion();
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || reduced) return;
-    let raf = 0;
-    let rx = 0;
-    let ry = 0;
-    let tx = 0;
-    let ty = 0;
-    let lastX = 0;
-    let lastY = 0;
-    let lastT = 0;
-    let inside = false;
-
-    const apply = () => {
-      raf = 0;
-      const now = performance.now();
-      if (inside && now - lastT > 110) {
-        tx *= 0.84;
-        ty *= 0.84;
-        if (Math.abs(tx) < 0.05) tx = 0;
-        if (Math.abs(ty) < 0.05) ty = 0;
-      }
-      rx += (tx - rx) * 0.18;
-      ry += (ty - ry) * 0.18;
-      if (Math.abs(rx) < 0.01 && Math.abs(ry) < 0.01 && tx === 0 && ty === 0) {
-        el.style.transform = '';
-        return;
-      }
-      el.style.transform = `perspective(760px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`;
-      raf = requestAnimationFrame(apply);
-    };
-    const kick = () => {
-      if (!raf) raf = requestAnimationFrame(apply);
-    };
-
-    const onMove = (e: PointerEvent) => {
-      if (e.pointerType === 'touch') return;
-      const now = performance.now();
-      if (lastT) {
-        const dt = Math.max(8, now - lastT);
-        const vx = (e.clientX - lastX) / dt;
-        const vy = (e.clientY - lastY) / dt;
-        const rect = el.getBoundingClientRect();
-        const px = clampNum(-1, 1, (e.clientX - (rect.left + rect.width / 2)) / Math.max(1, rect.width / 2));
-        const py = clampNum(-1, 1, (e.clientY - (rect.top + rect.height / 2)) / Math.max(1, rect.height / 2));
-        tx = clampNum(-7, 7, (-vy * 19 + py * 1.8) * strength);
-        ty = clampNum(-9, 9, (vx * 22 + px * 2.2) * strength);
-      }
-      lastX = e.clientX;
-      lastY = e.clientY;
-      lastT = now;
-      kick();
-    };
-    const onEnter = (e: PointerEvent) => {
-      if (e.pointerType === 'touch') return;
-      inside = true;
-      kick();
-    };
-    const onLeave = () => {
-      inside = false;
-      lastT = 0;
-      tx = 0;
-      ty = 0;
-      kick();
-    };
-
-    el.addEventListener('pointerenter', onEnter);
-    el.addEventListener('pointermove', onMove);
-    el.addEventListener('pointerleave', onLeave);
-    el.addEventListener('pointercancel', onLeave);
-    return () => {
-      if (raf) cancelAnimationFrame(raf);
-      el.removeEventListener('pointerenter', onEnter);
-      el.removeEventListener('pointermove', onMove);
-      el.removeEventListener('pointerleave', onLeave);
-      el.removeEventListener('pointercancel', onLeave);
-      el.style.transform = '';
-    };
-  }, [reduced, strength]);
-
-  return ref;
+/** Cards keep a plain ref (velocity tilt removed). */
+export function useVelocityTilt<T extends HTMLElement = HTMLElement>(_strength = 1): RefObject<T> {
+  return useRef<T>(null);
 }
 
 /* -------------------------------- Pile illustration (photo stand-in) ---------------- */
