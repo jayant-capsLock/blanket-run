@@ -30,7 +30,7 @@ import {
 import { cancelRequest, createRequest, editRequest, type RequestChanges } from './domain/requests.js';
 import { addStock } from './domain/stock.js';
 import { computeDashboard, type Dashboard } from './domain/dashboard.js';
-import { haversineKm, round1 } from './domain/geo.js';
+import { PICKUP_RADIUS_KM, haversineKm, round1 } from './domain/geo.js';
 import { StaticForecast, type ForecastProvider } from './domain/weather.js';
 import { urgencyScore, type ScoreParts } from './domain/urgency.js';
 import { AppError, ClaimConflictError } from './domain/util.js';
@@ -633,6 +633,7 @@ export class BlanketService {
         const qty = Math.min(wantedQty, s.available, req.remaining);
         if (qty < 1) continue;
         const distanceKm = round1(haversineKm(p.lat, p.lng, req.lat, req.lng));
+        if (distanceKm > PICKUP_RADIUS_KM) continue;
         const alt: Alternative = {
           request: requestByKey.get(`${req.shelterId}|${req.requestId}`)!,
           point: { pointId: p.pointId, name: p.name, area: p.area, lat: p.lat, lng: p.lng, distanceKm },

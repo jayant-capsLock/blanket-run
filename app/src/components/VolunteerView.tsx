@@ -61,12 +61,17 @@ type ClaimInput = {
   pointName: string;
 };
 
+/** Farthest a collection point can be from a shelter and still reasonably serve a pickup. */
+export const PICKUP_RADIUS_KM = 100;
+
 function pickupOptions(req: RequestDTO, points: Point[]) {
   const options: { point: Point; stock: StockRow; distanceKm: number }[] = [];
   for (const p of points) {
     for (const s of p.stock) {
       if (s.sku === req.sku && s.available > 0) {
-        options.push({ point: p, stock: s, distanceKm: round1(haversineKm(p.lat, p.lng, req.lat, req.lng)) });
+        const distanceKm = round1(haversineKm(p.lat, p.lng, req.lat, req.lng));
+        if (distanceKm > PICKUP_RADIUS_KM) continue;
+        options.push({ point: p, stock: s, distanceKm });
       }
     }
   }
@@ -213,7 +218,7 @@ function OpenPickups({ data, userId, clock, refresh, notify, goTab }: ViewProps)
                       <b>{nearest.point.name}</b> · {nearest.distanceKm} km to shelter
                     </span>
                   ) : (
-                    <span>No collection point has free stock right now</span>
+                    <span>No collection point within {PICKUP_RADIUS_KM} km has free stock yet</span>
                   )}
                 </div>
                 <div className="meta">
@@ -410,8 +415,8 @@ function ClaimSheet({
       ) : options.length === 0 ? (
         <>
           <p className="lead mt-12">
-            No collection point currently has {item} free for this request. Check back in a few minutes or pick another request on the
-            board.
+            No collection point within {PICKUP_RADIUS_KM} km of {r.shelterName} currently has {item} free for this request. Check
+            back in a few minutes, pick another request on the board, or wait for a collection point near this shelter to log stock.
           </p>
           <button type="button" className="btn outline" onClick={onClose}>
             Back to pickups
