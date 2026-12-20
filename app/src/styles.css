@@ -1774,6 +1774,7 @@ textarea.inp:focus {
 
 .route-ask .btn.sm {
   flex: none;
+  width: auto;
   margin-top: 0;
   white-space: nowrap;
 }
