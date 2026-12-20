@@ -11,3 +11,4 @@ coverage/
 *.tsbuildinfo
 ampx-outputs.json
 amplify_outputs.json
+video/

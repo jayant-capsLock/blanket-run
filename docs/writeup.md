@@ -3,7 +3,7 @@
 **Event:** WeMakeDevs × AWS Winter Hacks 2026 · Dec 17–20, 2026  
 **Team:** **hacking2thegate**  
 **Repository:** https://github.com/jayant-capsLock/blanket-run  
-**Demo video:** https://youtu.be/vXvnETiZIH8 · local file `video/blanket-run-demo.mp4` (2:55, 1920×1080, captioned; sidecar `video/blanket-run-demo.srt`)  
+**Demo video:** https://youtu.be/vXvnETiZIH8 · (2:55, 1920×1080, captioned)  
 **Live demo:** https://lexdf2npkpw6f3fpf5diymqyiq0zrjgu.lambda-url.ap-south-1.on.aws/  
 **Production stack:** React 18 + Vite 6 · AWS Lambda (Node 22, arm64) · Lambda Function URL (response streaming) · 7 Amazon DynamoDB tables · Amazon EventBridge · AWS CDK (`ap-south-1`)
 
